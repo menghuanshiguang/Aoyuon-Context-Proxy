@@ -649,12 +649,6 @@ impl Qwen2Model {
         })
     }
 
-    /// 逐 Token 前向：读取 `kv` 中的历史，写入当前 Token 的 K/V，返回 logits。
-    fn forward_one(&self, token: u32, abs_pos: u64, kv: &mut dyn TokenKv) -> Result<Tensor> {
-        let all: Vec<usize> = (0..self.layers.len()).collect();
-        self.forward_one_layers(token, abs_pos, kv, &all)
-    }
-
     /// 只执行指定层（层子集 / early-exit Draft 用）。
     fn forward_one_layers(
         &self,
@@ -681,18 +675,6 @@ impl Qwen2Model {
         let xs = xs.apply(&self.norm)?;
         let logits = xs.apply(&self.lm_head)?;
         logits.squeeze(0)?.squeeze(0)
-    }
-
-    /// 一次前向处理整棵候选树，返回每个节点的 next-token logits（`[N, V]`）。
-    fn forward_tree(
-        &self,
-        tokens: &[u32],
-        parents: &[usize],
-        base_abs: u64,
-        ring: &RingBufferKVCache,
-    ) -> Result<Tensor> {
-        let all: Vec<usize> = (0..self.layers.len()).collect();
-        self.forward_tree_layers(tokens, parents, base_abs, ring, &all)
     }
 
     /// 只执行指定层的整树前向。

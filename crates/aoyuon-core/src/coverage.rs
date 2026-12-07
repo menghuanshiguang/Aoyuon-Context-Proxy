@@ -15,21 +15,12 @@ pub fn coverage_ratio(window: usize, prompt_len: usize, generated: usize) -> f32
 }
 
 /// 覆盖率是否达到阈值（低于阈值时应熔断提案）。
-pub fn coverage_gate(
-    window: usize,
-    prompt_len: usize,
-    generated: usize,
-    min_ratio: f32,
-) -> bool {
+pub fn coverage_gate(window: usize, prompt_len: usize, generated: usize, min_ratio: f32) -> bool {
     coverage_ratio(window, prompt_len, generated) >= min_ratio
 }
 
 /// 结合熵与覆盖率选择模式：覆盖率不足时强制 Fused。
-pub fn decide_mode_with_coverage(
-    entropy: f32,
-    coverage: f32,
-    cfg: &EngineConfig,
-) -> Mode {
+pub fn decide_mode_with_coverage(entropy: f32, coverage: f32, cfg: &EngineConfig) -> Mode {
     if coverage < 1.0 {
         Mode::Fused
     } else {
