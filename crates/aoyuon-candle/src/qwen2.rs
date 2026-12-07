@@ -312,7 +312,10 @@ impl Attention {
         let head_dim = cfg.head_dim;
         let q_dim = cfg.num_attention_heads * head_dim;
         let kv_dim = cfg.num_key_value_heads * head_dim;
-        if cfg.num_attention_heads % cfg.num_key_value_heads != 0 {
+        if !cfg
+            .num_attention_heads
+            .is_multiple_of(cfg.num_key_value_heads)
+        {
             candle_core::bail!(
                 "num_attention_heads {} must be divisible by num_key_value_heads {}",
                 cfg.num_attention_heads,
@@ -471,7 +474,6 @@ struct Qwen2Model {
     lm_head: Linear,
     cos: Tensor,
     sin: Tensor,
-    cfg: Qwen2Config,
     dtype: DType,
     device: Device,
 }
@@ -502,7 +504,6 @@ impl Qwen2Model {
             lm_head,
             cos,
             sin,
-            cfg: cfg.clone(),
             dtype: vb.dtype(),
             device: vb.device().clone(),
         })
@@ -690,7 +691,7 @@ impl DraftModel {
             last = Some(logits);
         }
         let logits = last.expect("path is non-empty");
-        Ok(logits.to_dtype(DType::F32)?.to_vec1()?)
+        logits.to_dtype(DType::F32)?.to_vec1()
     }
 
     /// 环形 KV（只读，用于诊断与测试）。
