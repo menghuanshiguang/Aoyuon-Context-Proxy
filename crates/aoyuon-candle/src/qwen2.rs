@@ -918,7 +918,7 @@ impl DraftModel {
         let out = self
             .model
             .forward_tree(tokens, parents, self.next_abs, &self.ring)?;
-        Ok(out.to_vec2::<f32>()?)
+        out.to_vec2::<f32>()
     }
 
     /// 预算受限的候选树提案：按层一次 tree forward。
@@ -1242,7 +1242,10 @@ mod tests {
             max_depth: 2,
             max_nodes: 8,
         };
-        let tree = draft.propose_tree(&root_logits, budget, &cfg).unwrap();
+        let engine_cfg = aoyuon_core::EngineConfig::default();
+        let tree = draft
+            .propose_tree(&root_logits, budget, &engine_cfg)
+            .unwrap();
         assert!(tree.len() >= 2 && tree.len() <= 8);
         assert!(tree.max_depth() <= 2);
 
