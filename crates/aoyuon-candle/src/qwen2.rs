@@ -1234,7 +1234,7 @@ mod tests {
 
     #[test]
     fn propose_and_verify_tree() {
-        let (cfg, mut draft) = tiny_model(8, 4);
+        let (_cfg, mut draft) = tiny_model(8, 4);
         draft.prime(&[1, 2, 3]).unwrap();
         let root_logits = draft.last_logits().unwrap().to_vec();
         let budget = aoyuon_core::DraftBudget {
