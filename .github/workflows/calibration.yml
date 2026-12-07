@@ -1,0 +1,154 @@
+name: Calibration
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "每个配置的步数"
+        required: false
+        default: "60"
+      configs:
+        description: "配置列表，格式 k:d，空格分隔"
+        required: false
+        default: "2:2 2:3 4:2"
+      cuda:
+        description: "额外验证 CUDA feature 编译（无 GPU，仅编译）"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: calibration-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  HF_HUB_ENABLE_HF_TRANSFER: "1"
+
+jobs:
+  calibrate-cpu:
+    name: calibrate · Qwen2.5-1.5B (CPU, no GPU runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: calibrate
+
+      - name: Install huggingface_hub
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "huggingface_hub[hf_transfer]"
+
+      - name: Download Qwen2.5-1.5B-Instruct
+        env:
+          HF_HOME: ${{ runner.temp }}/hf
+        run: |
+          python - <<'PY'
+          from huggingface_hub import snapshot_download
+          path = snapshot_download(
+              "Qwen/Qwen2.5-1.5B-Instruct",
+              local_dir="models/Qwen2.5-1.5B-Instruct",
+              allow_patterns=["config.json", "model.safetensors", "tokenizer.json",
+                              "tokenizer_config.json", "vocab.json", "merges.txt",
+                              "generation_config.json"],
+          )
+          print("downloaded to", path)
+          PY
+          du -sh models/Qwen2.5-1.5B-Instruct
+
+      - name: Build calibrate (CPU)
+        run: cargo build --release -p aoyuon-candle --example calibrate
+
+      - name: Run matrix
+        env:
+          STEPS: ${{ inputs.steps || '60' }}
+          CONFIGS: ${{ inputs.configs || '2:2 2:3 4:2' }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for pair in $CONFIGS; do
+            k="${pair%%:*}"
+            d="${pair##*:}"
+            echo "::group::k=$k depth=$d steps=$STEPS"
+            ./target/release/examples/calibrate \
+              --model-dir models/Qwen2.5-1.5B-Instruct \
+              --tokens calibration/tokens/tokens_verify_zh.json \
+              --window 50 --main-window 1024 \
+              --top-k "$k" --depth "$d" --steps "$STEPS" \
+              --device cpu --dtype f32 \
+              --out "out/calib_k${k}d${d}.csv" \
+              > "out/calib_k${k}d${d}.json" 2> "out/calib_k${k}d${d}.err"
+            echo "::endgroup::"
+          done
+
+      - name: Summarize
+        if: always()
+        run: |
+          python - <<'PY'
+          import glob, json, os
+          rows = []
+          for path in sorted(glob.glob("out/calib_*.json")):
+              try:
+                  d = json.load(open(path))
+              except Exception as e:
+                  print("skip", path, e)
+                  continue
+              rows.append(d)
+          if not rows:
+              raise SystemExit("no calibration results")
+          print("| k | depth | steps | acceptance | mean accepted | emitted/step | s/step |")
+          print("|---|---|---|---|---|---|---|")
+          for d in rows:
+              print("| {} | {} | {} | {:.3f} | {:.2f} | {:.2f} | {:.2f} |".format(
+                  d["top_k_override"], d["depth_override"], d["steps"],
+                  d["acceptance_rate"], d["mean_accepted_len"],
+                  d["mean_emitted_per_step"], d["ms_per_step"] / 1000.0))
+          with open("out/summary.json", "w") as f:
+              json.dump(rows, f, indent=2)
+          PY
+          cat out/calib_*.csv | tail -8 || true
+
+      - name: Upload calibration artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: calibration-${{ github.run_id }}
+          path: out/
+          retention-days: 14
+
+  cuda-compile:
+    name: cuda compile check (no GPU)
+    if: ${{ inputs.cuda }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.19
+        with:
+          cuda: "12.8.0"
+          method: network
+          sub-packages: '["nvcc", "cudart-dev"]'
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: cuda-compile
+
+      - name: Cargo check (cuda feature)
+        env:
+          CUDA_COMPUTE_CAP: "89"
+        run: cargo check -p aoyuon-candle --features cuda
