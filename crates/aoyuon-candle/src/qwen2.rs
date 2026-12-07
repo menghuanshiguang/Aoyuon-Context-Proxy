@@ -285,6 +285,13 @@ struct KvStep {
     slot: usize,
 }
 
+/// 树前向上下文：节点绝对位置、父子关系、只读环形窗口。
+struct TreeCtx<'a> {
+    positions: &'a [u32],
+    parents: &'a [usize],
+    ring: &'a RingBufferKVCache,
+}
+
 #[derive(Debug, Clone)]
 struct Attention {
     q_proj: Linear,
@@ -387,6 +394,63 @@ impl Attention {
     }
 }
 
+impl Attention {
+    /// 一次前向处理整棵候选树：tree mask 保证每个节点只看见祖先。
+    fn forward_tree(
+        &self,
+        xs: &Tensor,
+        layer: usize,
+        ctx: &TreeCtx<'_>,
+        rope: (&Tensor, &Tensor),
+    ) -> Result<Tensor> {
+        let (b, n, _) = xs.dims3()?;
+        let q = self
+            .q_proj
+            .forward(xs)?
+            .reshape((b, n, self.num_heads, self.head_dim))?
+            .transpose(1, 2)?;
+        let k = self
+            .k_proj
+            .forward(xs)?
+            .reshape((b, n, self.num_kv_heads, self.head_dim))?
+            .transpose(1, 2)?;
+        let v = self
+            .v_proj
+            .forward(xs)?
+            .reshape((b, n, self.num_kv_heads, self.head_dim))?
+            .transpose(1, 2)?;
+
+        let (cos, sin) = rope;
+        let (q, k) = rope_at_positions(&q, &k, ctx.positions, cos, sin)?;
+
+        let past_len = ctx.ring.filled();
+        let (k_all, v_all) = if past_len == 0 {
+            (k.clone(), v.clone())
+        } else {
+            let past_k = as_bhtd(&ctx.ring.k_window_cat(layer)?)?;
+            let past_v = as_bhtd(&ctx.ring.v_window_cat(layer)?)?;
+            (
+                Tensor::cat(&[&past_k, &k], 2)?,
+                Tensor::cat(&[&past_v, &v], 2)?,
+            )
+        };
+        let n_rep = self.num_heads / self.num_kv_heads;
+        let k_all = repeat_kv(k_all, n_rep)?;
+        let v_all = repeat_kv(v_all, n_rep)?;
+
+        let mask = tree_mask_tensor(ctx.parents, past_len, n, xs.dtype(), xs.device())?;
+        let scale = 1f64 / (self.head_dim as f64).sqrt();
+        let attn = (q.matmul(&k_all.transpose(2, 3)?)? * scale)?;
+        let attn = attn.broadcast_add(&mask)?;
+        let attn = candle_nn::ops::softmax_last_dim(&attn)?;
+        let out = attn.matmul(&v_all)?;
+
+        out.transpose(1, 2)?
+            .reshape((b, n, self.hidden_size))?
+            .apply(&self.o_proj)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Mlp {
     gate_proj: Linear,
@@ -465,6 +529,25 @@ impl Layer {
         residual + xs
     }
 }
+impl Layer {
+    fn forward_tree(
+        &self,
+        xs: &Tensor,
+        layer_idx: usize,
+        ctx: &TreeCtx<'_>,
+        rope: (&Tensor, &Tensor),
+    ) -> Result<Tensor> {
+        let residual = xs;
+        let xs = self.input_layernorm.forward(xs)?;
+        let xs = self.self_attn.forward_tree(&xs, layer_idx, ctx, rope)?;
+        let xs = (xs + residual)?;
+        let residual = &xs;
+        let xs = self.post_attention_layernorm.forward(&xs)?;
+        let xs = self.mlp.forward(&xs)?;
+        residual + xs
+    }
+}
+
 /// Qwen2 权重 + 单 Token 前向。
 ///
 /// `Clone` 只复制句柄：Candle 的 `Tensor` 内部是 `Arc`，权重不会重复驻留。
@@ -529,6 +612,37 @@ impl Qwen2Model {
         let logits = xs.apply(&self.lm_head)?;
         logits.squeeze(0)?.squeeze(0)
     }
+
+    /// 一次前向处理整棵候选树，返回每个节点的 next-token logits（`[N, V]`）。
+    fn forward_tree(
+        &self,
+        tokens: &[u32],
+        parents: &[usize],
+        base_abs: u64,
+        ring: &RingBufferKVCache,
+    ) -> Result<Tensor> {
+        if tokens.is_empty() {
+            candle_core::bail!("empty tree");
+        }
+        let n = tokens.len();
+        if parents.len() != n {
+            candle_core::bail!("parents len {} != tokens len {n}", parents.len());
+        }
+        let positions = tree_positions(parents, base_abs)?;
+        let ids = Tensor::from_vec(tokens.to_vec(), (1, n), &self.device)?;
+        let mut xs = self.embed.forward(&ids)?;
+        let ctx = TreeCtx {
+            positions: &positions,
+            parents,
+            ring,
+        };
+        for (i, layer) in self.layers.iter().enumerate() {
+            xs = layer.forward_tree(&xs, i, &ctx, (&self.cos, &self.sin))?;
+        }
+        let xs = xs.apply(&self.norm)?;
+        let logits = xs.apply(&self.lm_head)?;
+        logits.squeeze(0)
+    }
 }
 
 fn build_rope(cfg: &Qwen2Config, device: &Device, dtype: DType) -> Result<(Tensor, Tensor)> {
@@ -545,6 +659,58 @@ fn build_rope(cfg: &Qwen2Config, device: &Device, dtype: DType) -> Result<(Tenso
         .reshape((max, 1))?;
     let freqs = t.matmul(&inv_freq)?;
     Ok((freqs.cos()?, freqs.sin()?))
+}
+
+/// 每个树节点的 RoPE 绝对位置：根层节点为 `base_abs`，子节点逐层 +1。
+fn tree_positions(parents: &[usize], base_abs: u64) -> Result<Vec<u32>> {
+    let mut depth = vec![1u32; parents.len()];
+    for i in 0..parents.len() {
+        let p = parents[i];
+        if p == usize::MAX {
+            continue;
+        }
+        if p >= i {
+            candle_core::bail!("parent {p} must be < node {i} (topological order required)");
+        }
+        depth[i] = depth[p] + 1;
+    }
+    depth
+        .iter()
+        .map(|&d| {
+            let pos = base_abs + u64::from(d - 1);
+            u32::try_from(pos)
+                .map_err(|_| candle_core::Error::Msg("rope position overflow".into()))
+        })
+        .collect()
+}
+
+/// 按节点位置从 RoPE 表取 cos/sin，再做 rotate-half。
+fn rope_at_positions(
+    q: &Tensor,
+    k: &Tensor,
+    positions: &[u32],
+    cos: &Tensor,
+    sin: &Tensor,
+) -> Result<(Tensor, Tensor)> {
+    let idx = Tensor::from_vec(positions.to_vec(), positions.len(), q.device())?;
+    let cos = cos.index_select(&idx, 0)?;
+    let sin = sin.index_select(&idx, 0)?;
+    let q = candle_nn::rotary_emb::rope(&q.contiguous()?, &cos, &sin)?;
+    let k = candle_nn::rotary_emb::rope(&k.contiguous()?, &cos, &sin)?;
+    Ok((q, k))
+}
+
+/// 构建 `[1, 1, N, past+N]` 的 additive tree mask。
+fn tree_mask_tensor(
+    parents: &[usize],
+    past_len: usize,
+    n: usize,
+    dtype: DType,
+    device: &Device,
+) -> Result<Tensor> {
+    let mask = aoyuon_core::build_tree_mask(parents, past_len)
+        .map_err(|e| candle_core::Error::Msg(e.to_string()))?;
+    Tensor::from_vec(mask, (1, 1, n, past_len + n), device)?.to_dtype(dtype)
 }
 
 /// Draft 侧运行时：权重 + 环形 KV + 草稿临时 KV。
@@ -739,6 +905,103 @@ impl DraftModel {
         }
         let logits = last.expect("path is non-empty");
         logits.to_dtype(DType::F32)?.to_vec1()
+    }
+
+    /// 一次 tree forward 计算整棵候选树的 next-token logits（`[N, V]`）。
+    ///
+    /// # Errors
+    ///
+    /// 空树返回空 Vec；前向失败时返回 Candle 错误。
+    pub fn logits_for_tree(&self, tokens: &[u32], parents: &[usize]) -> Result<Vec<Vec<f32>>> {
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = self
+            .model
+            .forward_tree(tokens, parents, self.next_abs, &self.ring)?;
+        Ok(out.to_vec2::<f32>()?)
+    }
+
+    /// 预算受限的候选树提案：按层一次 tree forward。
+    ///
+    /// # Errors
+    ///
+    /// 前向失败或节点插入非法时返回 Candle 错误。
+    pub fn propose_tree(
+        &mut self,
+        root_logits: &[f32],
+        budget: aoyuon_core::DraftBudget,
+        cfg: &aoyuon_core::EngineConfig,
+    ) -> Result<aoyuon_core::CandidateTree> {
+        let eff = aoyuon_core::effective_budget(budget, cfg);
+        let mut tree = aoyuon_core::CandidateTree::new();
+        if eff.top_k == 0 || eff.max_depth == 0 || eff.max_nodes == 0 {
+            return Ok(tree);
+        }
+
+        let mut frontier: Vec<usize> = Vec::new();
+        for (token, score) in aoyuon_core::top_k(root_logits, eff.top_k) {
+            if tree.len() >= eff.max_nodes {
+                break;
+            }
+            let idx = tree
+                .push(token, usize::MAX, score)
+                .map_err(|e| candle_core::Error::Msg(e.to_string()))?;
+            frontier.push(idx);
+        }
+
+        let mut depth = 1usize;
+        while depth < eff.max_depth && !frontier.is_empty() && tree.len() < eff.max_nodes {
+            let tokens: Vec<u32> = tree.nodes().iter().map(|n| n.token_id).collect();
+            let parents = tree.parent_links();
+            let logits = self.logits_for_tree(&tokens, &parents)?;
+
+            let mut next = Vec::new();
+            'outer: for &node in &frontier {
+                let Some(node_logits) = logits.get(node) else {
+                    continue;
+                };
+                for (token, score) in aoyuon_core::top_k(node_logits, eff.top_k) {
+                    if tree.len() >= eff.max_nodes {
+                        break 'outer;
+                    }
+                    let idx = tree
+                        .push(token, node, score)
+                        .map_err(|e| candle_core::Error::Msg(e.to_string()))?;
+                    next.push(idx);
+                }
+            }
+            frontier = next;
+            depth += 1;
+        }
+
+        Ok(tree)
+    }
+
+    /// 一次 tree forward 完成主槽位验证（替代逐路径重放）。
+    ///
+    /// # Errors
+    ///
+    /// 前向失败时返回 Candle 错误。
+    pub fn verify_tree(
+        &self,
+        tree: &aoyuon_core::CandidateTree,
+        root_token: u32,
+    ) -> Result<aoyuon_core::AcceptPlan> {
+        if tree.is_empty() {
+            return Ok(aoyuon_core::AcceptPlan {
+                accepted_nodes: Vec::new(),
+                accepted_tokens: Vec::new(),
+                bonus_token: root_token,
+                discarded_nodes: 0,
+            });
+        }
+        let tokens: Vec<u32> = tree.nodes().iter().map(|n| n.token_id).collect();
+        let parents = tree.parent_links();
+        let logits = self.logits_for_tree(&tokens, &parents)?;
+        let top1: Vec<u32> = logits.iter().map(|l| aoyuon_core::argmax(l)).collect();
+        aoyuon_core::verify_greedy(tree, root_token, &top1)
+            .map_err(|e| candle_core::Error::Msg(e.to_string()))
     }
 
     /// 环形 KV（只读，用于诊断与测试）。
@@ -944,5 +1207,50 @@ mod tests {
         draft.prime(&[1, 2, 3]).unwrap();
         let logits = aoyuon_core::LogitsSource::logits_for(&mut draft, &[9]).unwrap();
         assert_eq!(logits.len(), cfg.vocab_size);
+    }
+
+    #[test]
+    fn tree_forward_matches_path_forward() {
+        let (cfg, mut draft) = tiny_model(8, 4);
+        draft.prime(&[1, 2, 3, 4]).unwrap();
+
+        // 0:10 根，1:11 根，2:12 是 0 的孩子
+        let tokens = [10u32, 11, 12];
+        let parents = [usize::MAX, usize::MAX, 0];
+        let batched = draft.logits_for_tree(&tokens, &parents).unwrap();
+        assert_eq!(batched.len(), 3);
+        assert!(batched.iter().all(|l| l.len() == cfg.vocab_size));
+
+        let paths: [&[u32]; 3] = [&[10], &[11], &[10, 12]];
+        for (i, path) in paths.iter().enumerate() {
+            let single = draft.logits_for(path).unwrap();
+            let max_diff = batched[i]
+                .iter()
+                .zip(single.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_diff < 1e-3, "node {i} max diff {max_diff}");
+        }
+    }
+
+    #[test]
+    fn propose_and_verify_tree() {
+        let (cfg, mut draft) = tiny_model(8, 4);
+        draft.prime(&[1, 2, 3]).unwrap();
+        let root_logits = draft.last_logits().unwrap().to_vec();
+        let budget = aoyuon_core::DraftBudget {
+            top_k: 2,
+            max_depth: 2,
+            max_nodes: 8,
+        };
+        let tree = draft.propose_tree(&root_logits, budget, &cfg).unwrap();
+        assert!(tree.len() >= 2 && tree.len() <= 8);
+        assert!(tree.max_depth() <= 2);
+
+        let plan = draft
+            .verify_tree(&tree, aoyuon_core::argmax(&root_logits))
+            .unwrap();
+        assert!(plan.accepted_len() <= 2);
+        assert_eq!(plan.discarded_nodes, tree.len() - plan.accepted_len());
     }
 }

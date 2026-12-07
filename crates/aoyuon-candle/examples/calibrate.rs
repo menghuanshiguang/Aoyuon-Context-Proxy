@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use aoyuon_candle::DraftModel;
 use aoyuon_core::{
-    argmax, decide_budget, decide_mode, expand_tree, softmax_entropy, AcceptPlan,
-    CalibrationReport, CandidateTree, DraftBudget, EngineConfig, Mode,
+    argmax, decide_budget, decide_mode, softmax_entropy, CalibrationReport, DraftBudget,
+    EngineConfig, Mode,
 };
 use candle_core::{DType, Device};
 use serde_json::json;
@@ -128,9 +128,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .last_logits()
             .ok_or("drafter has no logits; prime first")?
             .to_vec();
-        let tree = expand_tree(&root_logits, budget, &cfg, &mut drafter)?;
+        let tree = drafter.propose_tree(&root_logits, budget, &cfg)?;
         draft_ms += d_t0.elapsed().as_secs_f64() * 1e3;
-        forwards += tree.len().saturating_sub(budget.top_k.min(tree.len())) as u64;
+        forwards += tree.len() as u64;
 
         // 2) 主槽位惰性验证：只沿实际匹配路径前向，不遍历全部候选节点。
         let v_t0 = Instant::now();
@@ -139,8 +139,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .last_logits()
                 .ok_or("verifier has no logits; prime first")?,
         );
-        let (plan, v_forwards) = verify_lazy(&tree, root, &mut verifier)?;
-        forwards += v_forwards;
+        let plan = verifier.verify_tree(&tree, root)?;
+        forwards += tree.len() as u64;
         verify_ms += v_t0.elapsed().as_secs_f64() * 1e3;
         report.record(&plan);
 
@@ -232,60 +232,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))?
     );
     Ok(())
-}
-
-/// 惰性贪心验证：只对实际被接受的路径做 verifier 前向。
-///
-/// 与 `verify_greedy` 等价（兄弟分支不参与判定），但复杂度从
-/// `O(节点数 × 深度)` 降到 `O(深度²)`。
-fn verify_lazy(
-    tree: &CandidateTree,
-    root_token: u32,
-    verifier: &mut DraftModel,
-) -> Result<(AcceptPlan, u64), Box<dyn std::error::Error>> {
-    let mut accepted_nodes: Vec<usize> = Vec::new();
-    let mut current: Option<usize> = None;
-    let mut expected = root_token;
-    let mut forwards = 0u64;
-
-    loop {
-        let parent = current.unwrap_or(usize::MAX);
-        let next = tree
-            .nodes()
-            .iter()
-            .enumerate()
-            .find(|(_, n)| n.parent == parent && n.token_id == expected)
-            .map(|(i, _)| i);
-        let Some(idx) = next else { break };
-
-        accepted_nodes.push(idx);
-        let chain = tree.ancestor_chain(idx)?;
-        let path: Vec<u32> = chain
-            .iter()
-            .rev()
-            .map(|&j| tree.nodes()[j].token_id)
-            .collect();
-        let logits = verifier.logits_for(&path)?;
-        forwards += path.len() as u64;
-        expected = argmax(&logits);
-        current = Some(idx);
-    }
-
-    let discarded_nodes = tree.len() - accepted_nodes.len();
-    let accepted_tokens = accepted_nodes
-        .iter()
-        .map(|&i| tree.nodes()[i].token_id)
-        .collect();
-
-    Ok((
-        AcceptPlan {
-            accepted_nodes,
-            accepted_tokens,
-            bonus_token: expected,
-            discarded_nodes,
-        },
-        forwards,
-    ))
 }
 
 const USAGE: &str = "\

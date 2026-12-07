@@ -27,13 +27,15 @@
    只把零接受步从 20 降到 5，平均产出反而低于 k2d3。
 2. **CPU 计时不能代表加速**：draft 的树展开是逐节点前向，k2d3 的 draft 时间占 42%；
    真实引擎需要 batched tree expansion / batched tree verification。
-3. **同权重 verifier 是上限口径**：这轮 draft 与 verifier 同一份 1.5B 权重，接受率是
-   同模型自洽的结果；若最终是 1.5B Draft 对 35B-A3B Main，接受率会下降，需实测。
-4. **同权重 Draft 不省权重带宽**：真正的 wall-clock 收益要求 Draft 更便宜
-   （独立小模型 / MTP head），否则两次前向读同一份大权重，抵消投机收益。
+3. **口径说明**：按设计，Main / Draft 始终共享同一份权重；1.5B 只是第一阶段的验证模型，
+   两个槽位都用它；35B-A3B 是最终模型，同样是两槽共享。因此这里的「同权重长窗口 verifier
+   + 短窗口 draft」正是目标形态的缩小版，接受率口径有效。
+4. **同权重下 draft 不会显著更便宜**：窗口变短主要省注意力，MLP 仍占大头。真实 wall-clock
+   收益只能来自「主槽位一次前向批量验证多个候选」的摊销与双流重叠，必须在 35B-A3B +
+   kvmem 上实测，不能用 1.5B 的外推。
 
 ## 下一步
 
-- 实现 batched tree expansion（按层一次前向）与 batched tree verification；
-- 在 kvmem 上跑「1.5B Draft vs 35B-A3B Main」的跨模型接受率；
-- 用 GPU（memory-bound decode）测真实 tokens/s，而不是 CPU f32 的 ms/step。
+- 实现并验证 batched tree expansion（按层一次前向）与 batched tree verification；
+- 在 35B-A3B（两槽同权重）上测真实 tokens/s 与主验证摊销，而不是 CPU f32 的 ms/step；
+- 评估双流重叠对延迟的实际贡献。
