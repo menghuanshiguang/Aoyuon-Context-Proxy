@@ -1,0 +1,15 @@
+[package]
+name = "aoyuon-candle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Candle tensor backend for the Aoyuon-Shadow-Decoder draft-side ring KV cache"
+
+[dependencies]
+aoyuon-core.workspace = true
+candle-core.workspace = true
+
+# candle-nn 在模型层落地时启用（Qwen2.5-1.5B 权重加载 / 前向）。
+# candle-nn.workspace = true

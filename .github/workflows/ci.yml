@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  core:
+    name: core · fmt + clippy + test (fast)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: core
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy -p aoyuon-core --all-targets -- -D warnings
+
+      # 纯 CPU 微型张量：不加载任何模型权重
+      - name: Unit tests
+        run: cargo test -p aoyuon-core --all-targets
+
+  candle:
+    name: candle · build + clippy + test (CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: candle
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy -p aoyuon-candle --all-targets -- -D warnings
+
+      # CPU 微型张量：验证覆盖写 / 回卷分段 / 错误路径
+      - name: Unit tests
+        run: cargo test -p aoyuon-candle --all-targets

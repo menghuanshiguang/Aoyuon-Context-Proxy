@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/aoyuon-core", "crates/aoyuon-candle"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Aoyuon"]
+repository = "https://github.com/<YOUR_NAME>/Aoyuon-Shadow-Decoder"
+
+[workspace.dependencies]
+aoyuon-core = { path = "crates/aoyuon-core" }
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

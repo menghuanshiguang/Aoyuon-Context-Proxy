@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.safetensors
+*.gguf
+/models
+.DS_Store
