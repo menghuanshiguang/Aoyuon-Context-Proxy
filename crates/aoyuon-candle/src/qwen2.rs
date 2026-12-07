@@ -678,8 +678,7 @@ fn tree_positions(parents: &[usize], base_abs: u64) -> Result<Vec<u32>> {
         .iter()
         .map(|&d| {
             let pos = base_abs + u64::from(d - 1);
-            u32::try_from(pos)
-                .map_err(|_| candle_core::Error::Msg("rope position overflow".into()))
+            u32::try_from(pos).map_err(|_| candle_core::Error::Msg("rope position overflow".into()))
         })
         .collect()
 }
