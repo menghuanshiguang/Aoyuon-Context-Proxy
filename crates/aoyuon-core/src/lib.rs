@@ -19,6 +19,7 @@
 
 pub mod calibration;
 pub mod candidate_tree;
+pub mod coverage;
 pub mod draft;
 pub mod error;
 pub mod ring;
@@ -30,6 +31,7 @@ pub mod verify;
 
 pub use calibration::CalibrationReport;
 pub use candidate_tree::{CandidateNode, CandidateTree};
+pub use coverage::{coverage_gate, coverage_ratio, decide_mode_with_coverage};
 pub use draft::{effective_budget, expand_tree, LogitsSource};
 pub use error::{CoreError, Result};
 pub use ring::RingIndex;

@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use aoyuon_candle::DraftModel;
 use aoyuon_core::{
-    argmax, decide_budget, decide_mode, softmax_entropy, CalibrationReport, DraftBudget,
-    EngineConfig, Mode,
+    argmax, coverage_gate, coverage_ratio, decide_budget, decide_mode, softmax_entropy,
+    CalibrationReport, DraftBudget, EngineConfig, Mode,
 };
 use candle_core::{DType, Device};
 use serde_json::json;
@@ -34,6 +34,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tokens_path = args_take(&mut args, "tokens")?;
     let draft_tokens_path = args.get("draft-tokens").cloned();
     let prime_full = args.contains_key("prime-full");
+    let coverage_flag = args.contains_key("coverage-gate");
+    let coverage_min: f32 = match args.get("coverage-min") {
+        Some(v) => v.parse().map_err(|e| format!("--coverage-min: {e}"))?,
+        None => 0.98,
+    };
+    let draft_layers_arg = args.get("draft-layers").cloned();
+    let draft_stride: usize = opt_num(&args, "draft-stride", 1)?;
+    if draft_stride == 0 {
+        return Err("--draft-stride must be >= 1".into());
+    }
     let prime_select = args.get("prime-select").cloned();
     let window: usize = opt_num(&args, "window", 50)?;
     let main_window: usize = opt_num(&args, "main-window", 512)?;
@@ -94,6 +104,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut drafter =
         DraftModel::from_safetensors(&model_dir, draft_window, max_depth, dtype, &device)?;
+    let layer_subset = if let Some(layers) = &draft_layers_arg {
+        let n: usize = layers.parse().map_err(|e| format!("--draft-layers: {e}"))?;
+        if n == 0 || n > drafter.num_layers() {
+            return Err(format!("--draft-layers {n} out of range").into());
+        }
+        Some((0..n).collect::<Vec<_>>())
+    } else if draft_stride > 1 {
+        Some((0..drafter.num_layers()).step_by(draft_stride).collect())
+    } else {
+        None
+    };
+    let draft_layer_count = layer_subset
+        .as_ref()
+        .map(|v| v.len())
+        .unwrap_or_else(|| drafter.num_layers());
+    if let Some(layers) = layer_subset {
+        drafter = drafter.with_layers(layers)?;
+    }
     let mut verifier = drafter.fork(main_window, max_depth)?;
     let load_ms = load_t0.elapsed().as_secs_f64() * 1e3;
 
@@ -113,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let prime_t0 = Instant::now();
+    let draft_prime_t0 = Instant::now();
     if let Some(indices) = &select_indices {
         drafter.prime_select(&tokens, indices)?;
     } else if prime_full {
@@ -121,8 +149,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         drafter.prime(&draft_tokens)?;
     }
+    let draft_prime_ms = draft_prime_t0.elapsed().as_secs_f64() * 1e3;
+    let verifier_prime_t0 = Instant::now();
     verifier.prime(&tokens)?;
-    let prime_ms = prime_t0.elapsed().as_secs_f64() * 1e3;
+    let verifier_prime_ms = verifier_prime_t0.elapsed().as_secs_f64() * 1e3;
+    let prime_ms = draft_prime_ms + verifier_prime_ms;
 
     let mut file = std::fs::File::create(&out_path)?;
     writeln!(
@@ -135,7 +166,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut verify_ms = 0.0f64;
     let mut ingest_ms = 0.0f64;
     let mut forwards: u64 = 0;
+    let mut draft_tokens_total: u64 = 0;
     let mut modes = [0u64; 3];
+    let mut last_coverage = 1.0f32;
     let steps_t0 = Instant::now();
 
     for step in 0..steps {
@@ -144,19 +177,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .last_logits()
                 .ok_or("drafter has no logits; prime first")?,
         );
-        let mode = decide_mode(entropy, &cfg);
+        let coverage = coverage_ratio(window, tokens.len(), report.emitted as usize);
+        last_coverage = coverage;
+        let gated = coverage_flag
+            && !coverage_gate(window, tokens.len(), report.emitted as usize, coverage_min);
+        let mode = if gated {
+            Mode::Fused
+        } else {
+            decide_mode(entropy, &cfg)
+        };
         match mode {
             Mode::Fused => modes[0] += 1,
             Mode::Normal => modes[1] += 1,
             Mode::Aggressive => modes[2] += 1,
         }
-        let budget = match (top_k_override, depth_override) {
-            (Some(k), Some(d)) => DraftBudget {
-                top_k: k,
-                max_depth: d,
-                max_nodes,
-            },
-            _ => decide_budget(mode, &cfg),
+        let budget = if gated {
+            DraftBudget {
+                top_k: 0,
+                max_depth: 0,
+                max_nodes: 0,
+            }
+        } else {
+            match (top_k_override, depth_override) {
+                (Some(k), Some(d)) => DraftBudget {
+                    top_k: k,
+                    max_depth: d,
+                    max_nodes,
+                },
+                _ => decide_budget(mode, &cfg),
+            }
         };
 
         // 1) Draft 侧展开候选树（内部按 BFS 逐节点前向）。
@@ -165,7 +214,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .last_logits()
             .ok_or("drafter has no logits; prime first")?
             .to_vec();
-        let tree = drafter.propose_tree(&root_logits, budget, &cfg)?;
+        let (tree, draft_forwards) =
+            drafter.propose_tree_with_forwarded(&root_logits, budget, &cfg)?;
+        draft_tokens_total += draft_forwards as u64;
         draft_ms += d_t0.elapsed().as_secs_f64() * 1e3;
         forwards += tree.len() as u64;
 
@@ -261,6 +312,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "modes": {"fused": modes[0], "normal": modes[1], "aggressive": modes[2]},
             "load_ms": load_ms,
             "prime_ms": prime_ms,
+            "draft_prime_ms": draft_prime_ms,
+            "verifier_prime_ms": verifier_prime_ms,
+            "draft_layers": draft_layer_count,
+            "coverage_final": last_coverage,
+            "coverage_gate": coverage_flag,
+            "coverage_min": coverage_min,
+            "draft_tokens_total": draft_tokens_total,
+            "main_ms_per_token": if tokens.is_empty() { 0.0 } else { verifier_prime_ms / tokens.len() as f64 },
+            "draft_ms_per_token": if draft_tokens_total == 0 { 0.0 } else { draft_ms / draft_tokens_total as f64 },
+            "c_estimate": if tokens.is_empty() || draft_tokens_total == 0 { 0.0 } else {
+                (draft_ms / draft_tokens_total as f64) / (verifier_prime_ms / tokens.len() as f64)
+            },
             "wall_s": wall_s,
             "draft_ms": draft_ms,
             "verify_ms": verify_ms,
@@ -274,7 +337,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 const USAGE: &str = "\
 calibrate --model-dir DIR --tokens FILE [--window 50] [--main-window 512]
-          [--draft-tokens FILE] [--prime-full] [--prime-select H:T] [--top-k K] [--depth D] [--max-nodes 32] [--steps 200]
+          [--draft-tokens FILE] [--prime-full] [--prime-select H:T]
+          [--draft-layers L] [--draft-stride N] [--coverage-gate] [--coverage-min 0.98]
+          [--top-k K] [--depth D] [--max-nodes 32] [--steps 200]
           [--device cpu|cuda:0] [--dtype f32|f16] [--out calibration.csv]";
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -328,6 +393,9 @@ fn parse_args() -> HashMap<String, String> {
             let name = it.next().unwrap_or("").to_string();
             if let Some(v) = it.next() {
                 out.insert(name, v.to_string());
+                i += 1;
+            } else if matches!(name.as_str(), "prime-full" | "coverage-gate") {
+                out.insert(name, "true".into());
                 i += 1;
             } else {
                 let v = argv.get(i + 1).cloned().unwrap_or_default();

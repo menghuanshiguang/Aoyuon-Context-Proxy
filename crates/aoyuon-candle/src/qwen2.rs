@@ -651,10 +651,25 @@ impl Qwen2Model {
 
     /// 逐 Token 前向：读取 `kv` 中的历史，写入当前 Token 的 K/V，返回 logits。
     fn forward_one(&self, token: u32, abs_pos: u64, kv: &mut dyn TokenKv) -> Result<Tensor> {
+        let all: Vec<usize> = (0..self.layers.len()).collect();
+        self.forward_one_layers(token, abs_pos, kv, &all)
+    }
+
+    /// 只执行指定层（层子集 / early-exit Draft 用）。
+    fn forward_one_layers(
+        &self,
+        token: u32,
+        abs_pos: u64,
+        kv: &mut dyn TokenKv,
+        layers: &[usize],
+    ) -> Result<Tensor> {
         let ids = Tensor::from_vec(vec![token], (1, 1), &self.device)?;
         let mut xs = self.embed.forward(&ids)?;
         let slot = kv.begin_token()?;
-        for (i, layer) in self.layers.iter().enumerate() {
+        for &i in layers {
+            let Some(layer) = self.layers.get(i) else {
+                candle_core::bail!("layer index {i} out of range ({})", self.layers.len());
+            };
             let step = KvStep {
                 layer: i,
                 abs_pos: abs_pos as usize,
@@ -676,6 +691,19 @@ impl Qwen2Model {
         base_abs: u64,
         ring: &RingBufferKVCache,
     ) -> Result<Tensor> {
+        let all: Vec<usize> = (0..self.layers.len()).collect();
+        self.forward_tree_layers(tokens, parents, base_abs, ring, &all)
+    }
+
+    /// 只执行指定层的整树前向。
+    fn forward_tree_layers(
+        &self,
+        tokens: &[u32],
+        parents: &[usize],
+        base_abs: u64,
+        ring: &RingBufferKVCache,
+        layers: &[usize],
+    ) -> Result<Tensor> {
         if tokens.is_empty() {
             candle_core::bail!("empty tree");
         }
@@ -691,7 +719,10 @@ impl Qwen2Model {
             parents,
             ring,
         };
-        for (i, layer) in self.layers.iter().enumerate() {
+        for &i in layers {
+            let Some(layer) = self.layers.get(i) else {
+                candle_core::bail!("layer index {i} out of range ({})", self.layers.len());
+            };
             xs = layer.forward_tree(&xs, i, &ctx, (&self.cos, &self.sin))?;
         }
         let xs = xs.apply(&self.norm)?;
@@ -774,6 +805,8 @@ fn tree_mask_tensor(
 pub struct DraftModel {
     model: Qwen2Model,
     cfg: Qwen2Config,
+    /// 实际参与 draft 前向的层下标（默认全部）。层子集用于 early-exit 实验。
+    layers: Vec<usize>,
     ring: RingBufferKVCache,
     scratch: ScratchKv,
     next_abs: u64,
@@ -812,14 +845,40 @@ impl DraftModel {
             model.dtype,
             &model.device,
         )?;
+        let layers = (0..cfg.num_hidden_layers).collect();
         Ok(Self {
             model,
             cfg,
+            layers,
             ring,
             scratch,
             next_abs: 0,
             last_logits: None,
         })
+    }
+
+    /// 覆盖 draft 实际执行的层（必须递增且 < num_hidden_layers）。
+    ///
+    /// # Errors
+    ///
+    /// 层下标越界时返回 Candle 错误。
+    pub fn with_layers(mut self, layers: Vec<usize>) -> Result<Self> {
+        let n = self.cfg.num_hidden_layers;
+        if layers.is_empty() || layers.iter().any(|&i| i >= n) {
+            candle_core::bail!("invalid layer subset for {n} layers");
+        }
+        self.layers = layers;
+        Ok(self)
+    }
+
+    /// 模型层数。
+    pub fn num_layers(&self) -> usize {
+        self.cfg.num_hidden_layers
+    }
+
+    /// 当前 draft 实际执行的层。
+    pub fn layers(&self) -> &[usize] {
+        &self.layers
     }
 
     /// 派生一个同权重、不同 KV 窗口/深度的实例（权重 `Arc` 共享，不复制）。
@@ -850,9 +909,11 @@ impl DraftModel {
             self.model.dtype,
             &self.model.device,
         )?;
+        let layers = (0..self.cfg.num_hidden_layers).collect();
         Ok(Self {
             model: self.model.clone(),
             cfg: self.cfg.clone(),
+            layers,
             ring,
             scratch,
             next_abs: 0,
@@ -933,8 +994,13 @@ impl DraftModel {
         let mut last = None;
         for (i, &token) in prompt.iter().enumerate() {
             let logits = {
-                let Self { model, .. } = self;
-                model.forward_one(token, i as u64, &mut RingKv { ring: &mut temp })?
+                let Self { model, layers, .. } = self;
+                model.forward_one_layers(
+                    token,
+                    i as u64,
+                    &mut RingKv { ring: &mut temp },
+                    layers,
+                )?
             };
             last = Some(logits);
         }
@@ -983,8 +1049,13 @@ impl DraftModel {
         let mut last = None;
         for (i, &token) in prompt.iter().enumerate() {
             let logits = {
-                let Self { model, .. } = self;
-                model.forward_one(token, i as u64, &mut RingKv { ring: &mut temp })?
+                let Self { model, layers, .. } = self;
+                model.forward_one_layers(
+                    token,
+                    i as u64,
+                    &mut RingKv { ring: &mut temp },
+                    layers,
+                )?
             };
             last = Some(logits);
         }
@@ -1029,8 +1100,13 @@ impl DraftModel {
         for (i, token) in tokens.iter().enumerate() {
             let abs = start_abs + i as u64;
             let logits = {
-                let Self { model, ring, .. } = self;
-                model.forward_one(*token, abs, &mut RingKv { ring })?
+                let Self {
+                    model,
+                    layers,
+                    ring,
+                    ..
+                } = self;
+                model.forward_one_layers(*token, abs, &mut RingKv { ring }, layers)?
             };
             self.last_logits = Some(logits.to_dtype(DType::F32)?.to_vec1()?);
         }
@@ -1056,12 +1132,13 @@ impl DraftModel {
             let logits = {
                 let Self {
                     model,
+                    layers,
                     ring,
                     scratch,
                     ..
                 } = self;
                 let mut overlay = OverlayKv { ring, scratch };
-                model.forward_one(*token, start + i as u64, &mut overlay)?
+                model.forward_one_layers(*token, start + i as u64, &mut overlay, layers)?
             };
             last = Some(logits);
         }
@@ -1078,9 +1155,13 @@ impl DraftModel {
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
-        let out = self
-            .model
-            .forward_tree(tokens, parents, self.next_abs, &self.ring)?;
+        let out = self.model.forward_tree_layers(
+            tokens,
+            parents,
+            self.next_abs,
+            &self.ring,
+            &self.layers,
+        )?;
         out.to_vec2::<f32>()
     }
 
@@ -1095,10 +1176,27 @@ impl DraftModel {
         budget: aoyuon_core::DraftBudget,
         cfg: &aoyuon_core::EngineConfig,
     ) -> Result<aoyuon_core::CandidateTree> {
+        Ok(self
+            .propose_tree_with_forwarded(root_logits, budget, cfg)?
+            .0)
+    }
+
+    /// 同 [`Self::propose_tree`]，额外返回本轮 draft 前向处理的 token 数。
+    ///
+    /// # Errors
+    ///
+    /// 前向失败或节点插入非法时返回 Candle 错误。
+    pub fn propose_tree_with_forwarded(
+        &mut self,
+        root_logits: &[f32],
+        budget: aoyuon_core::DraftBudget,
+        cfg: &aoyuon_core::EngineConfig,
+    ) -> Result<(aoyuon_core::CandidateTree, usize)> {
         let eff = aoyuon_core::effective_budget(budget, cfg);
         let mut tree = aoyuon_core::CandidateTree::new();
+        let mut forwarded = 0usize;
         if eff.top_k == 0 || eff.max_depth == 0 || eff.max_nodes == 0 {
-            return Ok(tree);
+            return Ok((tree, forwarded));
         }
 
         let mut frontier: Vec<usize> = Vec::new();
@@ -1116,6 +1214,7 @@ impl DraftModel {
         while depth < eff.max_depth && !frontier.is_empty() && tree.len() < eff.max_nodes {
             let tokens: Vec<u32> = tree.nodes().iter().map(|n| n.token_id).collect();
             let parents = tree.parent_links();
+            forwarded += tokens.len();
             let logits = self.logits_for_tree(&tokens, &parents)?;
 
             let mut next = Vec::new();
@@ -1137,7 +1236,7 @@ impl DraftModel {
             depth += 1;
         }
 
-        Ok(tree)
+        Ok((tree, forwarded))
     }
 
     /// 一次 tree forward 完成主槽位验证（替代逐路径重放）。
@@ -1393,6 +1492,16 @@ mod tests {
                 .fold(0.0f32, f32::max);
             assert!(max_diff < 1e-3, "node {i} max diff {max_diff}");
         }
+    }
+
+    #[test]
+    fn layer_subset_runs_and_is_finite() {
+        let (_cfg, draft) = tiny_model(8, 4);
+        let mut draft = draft.with_layers(vec![0]).unwrap();
+        assert_eq!(draft.layers(), &[0]);
+        draft.prime(&[1, 2, 3]).unwrap();
+        let logits = draft.logits_for(&[7]).unwrap();
+        assert!(logits.iter().all(|v| v.is_finite()));
     }
 
     #[test]
