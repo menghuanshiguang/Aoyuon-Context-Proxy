@@ -1,5 +1,9 @@
 # Qwen2.5-1.5B 标定结果（2026-12-08，GitHub Actions CPU）
 
+> ⚠️ **数据作废（2026-12-08 00:40）**：发现 `logits_for` 的路径前向没有拼接环形窗口，
+> 下表中的候选节点两侧都在“无上下文”状态下比较，接受率虚高。修复为 `OverlayKv`
+> （ring + scratch）后必须重跑；本文件待新数据替换。
+
 - 环境：ubuntu-latest（4 vCPU / 16 GB），f32，无 GPU
 - 模型：Qwen2.5-1.5B-Instruct，prompt 296 tokens
 - 配置：draft window 50，verifier main_window 1024，60 步 / 组

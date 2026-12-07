@@ -177,6 +177,10 @@ impl ScratchKv {
     pub(crate) fn reset(&mut self) {
         self.len = 0;
     }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
 }
 
 impl TokenKv for ScratchKv {
@@ -242,6 +246,57 @@ impl TokenKv for RingKv<'_> {
 
     fn finish_token(&mut self, slot: usize, abs_pos: u64) -> Result<()> {
         self.ring.finish_write(slot, abs_pos)
+    }
+}
+
+/// 草稿路径的叠加视图：环形窗口 + Scratch 前缀。
+///
+/// 这是 `logits_for` 的正确语义：候选路径必须建立在已确认 Token 的上下文之上，
+/// 而不是只看路径本身。
+pub(crate) struct OverlayKv<'a> {
+    ring: &'a RingBufferKVCache,
+    scratch: &'a mut ScratchKv,
+}
+
+impl TokenKv for OverlayKv<'_> {
+    fn begin_token(&mut self) -> Result<usize> {
+        self.scratch.begin_token()
+    }
+
+    fn past_kv(&self, layer: usize) -> Result<Option<(Tensor, Tensor)>> {
+        let ring_kv = if self.ring.filled() == 0 {
+            None
+        } else {
+            Some((
+                as_bhtd(&self.ring.k_window_cat(layer)?)?,
+                as_bhtd(&self.ring.v_window_cat(layer)?)?,
+            ))
+        };
+        let scratch_kv = if self.scratch.len() == 0 {
+            None
+        } else {
+            let len = self.scratch.len();
+            Some((
+                as_bhtd(&self.scratch.k[layer].narrow(0, 0, len)?)?,
+                as_bhtd(&self.scratch.v[layer].narrow(0, 0, len)?)?,
+            ))
+        };
+        Ok(match (ring_kv, scratch_kv) {
+            (None, None) => None,
+            (Some((k, v)), None) | (None, Some((k, v))) => Some((k, v)),
+            (Some((ring_k, ring_v)), Some((path_k, path_v))) => Some((
+                Tensor::cat(&[&ring_k, &path_k], 2)?,
+                Tensor::cat(&[&ring_v, &path_v], 2)?,
+            )),
+        })
+    }
+
+    fn write_layer(&mut self, layer: usize, slot: usize, k: &Tensor, v: &Tensor) -> Result<()> {
+        self.scratch.write_layer(layer, slot, k, v)
+    }
+
+    fn finish_token(&mut self, slot: usize, abs_pos: u64) -> Result<()> {
+        self.scratch.finish_token(slot, abs_pos)
     }
 }
 
@@ -897,8 +952,14 @@ impl DraftModel {
         let mut last = None;
         for (i, token) in path.iter().enumerate() {
             let logits = {
-                let Self { model, scratch, .. } = self;
-                model.forward_one(*token, start + i as u64, scratch)?
+                let Self {
+                    model,
+                    ring,
+                    scratch,
+                    ..
+                } = self;
+                let mut overlay = OverlayKv { ring, scratch };
+                model.forward_one(*token, start + i as u64, &mut overlay)?
             };
             last = Some(logits);
         }
