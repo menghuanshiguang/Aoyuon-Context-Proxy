@@ -297,16 +297,32 @@ struct Attention {
     hidden_size: usize,
 }
 
+/// Qwen2 的 q/k/v 投影在部分变体上带 bias；按权重实际内容选择。
+fn linear_maybe_bias(in_dim: usize, out_dim: usize, vb: VarBuilder) -> Result<Linear> {
+    if vb.contains_tensor("bias") {
+        candle_nn::linear(in_dim, out_dim, vb)
+    } else {
+        candle_nn::linear_no_bias(in_dim, out_dim, vb)
+    }
+}
+
 impl Attention {
     fn new(cfg: &Qwen2Config, vb: VarBuilder) -> Result<Self> {
         let hidden = cfg.hidden_size;
         let head_dim = cfg.head_dim;
         let q_dim = cfg.num_attention_heads * head_dim;
         let kv_dim = cfg.num_key_value_heads * head_dim;
+        if cfg.num_attention_heads % cfg.num_key_value_heads != 0 {
+            candle_core::bail!(
+                "num_attention_heads {} must be divisible by num_key_value_heads {}",
+                cfg.num_attention_heads,
+                cfg.num_key_value_heads
+            );
+        }
         Ok(Self {
-            q_proj: candle_nn::linear(hidden, q_dim, vb.pp("q_proj"))?,
-            k_proj: candle_nn::linear(hidden, kv_dim, vb.pp("k_proj"))?,
-            v_proj: candle_nn::linear(hidden, kv_dim, vb.pp("v_proj"))?,
+            q_proj: linear_maybe_bias(hidden, q_dim, vb.pp("q_proj"))?,
+            k_proj: linear_maybe_bias(hidden, kv_dim, vb.pp("k_proj"))?,
+            v_proj: linear_maybe_bias(hidden, kv_dim, vb.pp("v_proj"))?,
             o_proj: candle_nn::linear_no_bias(q_dim, hidden, vb.pp("o_proj"))?,
             num_heads: cfg.num_attention_heads,
             num_kv_heads: cfg.num_key_value_heads,
