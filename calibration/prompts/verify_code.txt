@@ -1,0 +1,46 @@
+```rust
+use std::collections::VecDeque;
+
+/// 环形键值缓存：写满后覆盖最旧的槽位，读取时按绝对位置回绕。
+pub struct RingBufferKv<T> {
+    slots: Vec<T>,
+    len: usize,
+    start: usize,
+    written: usize,
+}
+
+impl<T> RingBufferKv<T> {
+    pub fn new(capacity: usize) -> Self {
+        Self { slots: Vec::with_capacity(capacity), len: 0, start: 0, written: 0 }
+    }
+
+    pub fn push(&mut self, value: T) -> Option<T> {
+        if self.slots.len() < self.slots.capacity() {
+            self.slots.push(value);
+            self.len += 1;
+            self.written += 1;
+            None
+        } else {
+            let old = std::mem::replace(&mut self.slots[self.start], value);
+            self.start = (self.start + 1) % self.slots.capacity();
+            self.written += 1;
+            Some(old)
+        }
+    }
+
+    pub fn iter_at(&self, abs: usize) -> impl Iterator<Item = &T> {
+        let cap = self.slots.capacity();
+        let first = self.start;
+        (0..self.len).map(move |i| &self.slots[(first + i) % cap])
+    }
+}
+
+fn main() {
+    let mut ring = RingBufferKv::new(4);
+    for i in 0..6u32 {
+        ring.push(i);
+    }
+    assert_eq!(ring.written, 6);
+    assert_eq!(ring.iter_at(4).copied().collect::<Vec<_>>(), vec![2, 3, 4, 5]);
+}
+```

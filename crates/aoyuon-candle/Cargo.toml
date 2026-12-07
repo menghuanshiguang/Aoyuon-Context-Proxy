@@ -7,6 +7,11 @@ authors.workspace = true
 repository.workspace = true
 description = "Candle tensor backend for the Aoyuon-Shadow-Decoder draft-side ring KV cache"
 
+[features]
+default = []
+cuda = ["candle-core/cuda"]
+metal = ["candle-core/metal"]
+
 [dependencies]
 aoyuon-core.workspace = true
 candle-core.workspace = true

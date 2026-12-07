@@ -466,7 +466,9 @@ impl Layer {
     }
 }
 /// Qwen2 权重 + 单 Token 前向。
-#[derive(Debug)]
+///
+/// `Clone` 只复制句柄：Candle 的 `Tensor` 内部是 `Arc`，权重不会重复驻留。
+#[derive(Debug, Clone)]
 struct Qwen2Model {
     embed: Embedding,
     layers: Vec<Layer>,
@@ -551,6 +553,7 @@ fn build_rope(cfg: &Qwen2Config, device: &Device, dtype: DType) -> Result<(Tenso
 /// [`ScratchKv`]，每次提案后丢弃。
 pub struct DraftModel {
     model: Qwen2Model,
+    cfg: Qwen2Config,
     ring: RingBufferKVCache,
     scratch: ScratchKv,
     next_abs: u64,
@@ -591,11 +594,55 @@ impl DraftModel {
         )?;
         Ok(Self {
             model,
+            cfg,
             ring,
             scratch,
             next_abs: 0,
             last_logits: None,
         })
+    }
+
+    /// 派生一个同权重、不同 KV 窗口/深度的实例（权重 `Arc` 共享，不复制）。
+    ///
+    /// 典型用途：Draft 侧用小窗口（如 50）提案，Main 代理侧用长窗口（如 512）校验，
+    /// 两份实例共用同一份权重张量。
+    ///
+    /// # Errors
+    ///
+    /// `window` 为 0 或张量分配失败时返回 Candle 错误。
+    pub fn fork(&self, window: usize, max_depth: usize) -> Result<Self> {
+        if window == 0 {
+            candle_core::bail!("draft window must be non-zero");
+        }
+        let ring = RingBufferKVCache::new(
+            self.cfg.num_hidden_layers,
+            self.cfg.num_key_value_heads,
+            self.cfg.head_dim,
+            window,
+            self.model.dtype,
+            &self.model.device,
+        )?;
+        let scratch = ScratchKv::new(
+            self.cfg.num_hidden_layers,
+            self.cfg.num_key_value_heads,
+            self.cfg.head_dim,
+            max_depth.max(1),
+            self.model.dtype,
+            &self.model.device,
+        )?;
+        Ok(Self {
+            model: self.model.clone(),
+            cfg: self.cfg.clone(),
+            ring,
+            scratch,
+            next_abs: 0,
+            last_logits: None,
+        })
+    }
+
+    /// 模型配置（只读）。
+    pub fn config(&self) -> &Qwen2Config {
+        &self.cfg
     }
 
     /// 从 Hugging Face 目录加载（单文件 `model.safetensors`）。
