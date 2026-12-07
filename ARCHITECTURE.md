@@ -241,6 +241,8 @@ CI 秒级、可静态链入 kvmem 的 C ABI；Candle 只在 `aoyuon-candle` 中�
 - `aoyuon-core`：指针回卷（含 10k 步 xorshift 与 VecDeque 参考模型逐步比对）、
   兄弟隔离、链==下三角、Top-K 平局、贪心接受路径、熵与预算单调性；
 - `aoyuon-candle`：`Tensor::zeros` 微型张量验证覆盖写、回卷分段、层/形状错误；
+- `tests/draft_loop.rs`：合成模型端到端闭环（环形窗口 → 树展开 → 贪心验证 → 标定），
+  校验接受率、每步产出与「接受 Token 必在主槽位真实链上」；
 - CI 两个 job：`core`（fmt + clippy + test，秒级）与 `candle`（build + clippy + test）。
 
 ---
@@ -298,7 +300,7 @@ void aoyuon_destroy(void *h);
 ## 11. 路线图
 
 - **Phase 1（当前）**：core 算法 + candle 环形 KV + CI。✅
-- **Phase 2a（当前）**：`LogitsSource` 树展开 + `CalibrationReport` 标定框架。✅
+- **Phase 2a（当前）**：`LogitsSource` 树展开 + `CalibrationReport` 标定框架 + 合成模型端到端闭环。✅
 - **Phase 2b**：Qwen2.5-1.5B Candle 前向接入，环形 KV 端到端；用真实 logits 校准
   Top-K / 深度 / 熵阈值，输出接受率报告。
 - **Phase 3**：C ABI 接入 kvmem，把 MTP follower 的单链升级为树验证；8GB 卡上

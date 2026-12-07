@@ -21,6 +21,7 @@
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo test -p aoyuon-core     # 零依赖，秒级
 cargo test -p aoyuon-candle   # Candle CPU 微型张量测试
+cargo run -p aoyuon-core --example simulate   # 合成模型标定（无权重）
 ```
 
 > 本地 iSH 环境提示：若 `target/` 位于 `/var/minis/workspace` 下，cargo 的 dep-info
@@ -41,7 +42,7 @@ crates/
 
 ## 状态
 
-- [x] `aoyuon-core`：41 项单测通过（指针回卷 / 兄弟隔离 / 贪心接受 / 树展开 / 标定 / 熵调度）
+- [x] `aoyuon-core`：44 项测试通过（41 单测 + 3 端到端闭环）
 - [x] `aoyuon-candle`：环形 KV 张量后端（原地覆盖 + 零拷贝分段视图）
 - [x] CI：fmt + clippy + test（core 秒级 / candle CPU）
 - [x] `expand_tree` + `CalibrationReport`（Phase 2a）
