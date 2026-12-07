@@ -37,6 +37,8 @@ version = "0.1.0"
 dependencies = [
  "aoyuon-core",
  "candle-core",
+ "candle-nn",
+ "serde_json",
 ]
 
 [[package]]
@@ -133,6 +135,22 @@ dependencies = [
  "yoke",
  "zerocopy",
  "zip",
+]
+
+[[package]]
+name = "candle-nn"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "437fabe77547c2447c7bdf3cc946e19db29a2832440176b419f77c80b0a9a05e"
+dependencies = [
+ "candle-core",
+ "half",
+ "libc",
+ "num-traits",
+ "rayon",
+ "safetensors",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

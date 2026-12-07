@@ -112,6 +112,91 @@ impl RingBufferKVCache {
         self.index.segments()
     }
 
+    /// 清空窗口（会话重置），不释放内存。
+    pub fn reset(&mut self) {
+        self.index.reset();
+    }
+
+    /// 当前 Token 的候选写入槽位（不推进游标）。
+    ///
+    /// 配合 [`Self::write_layer`] 与 [`Self::finish_write`] 使用：
+    /// 逐层写入当前 Token 的 K/V 后，由 `finish_write` 一次性推进游标。
+    pub fn begin_write(&self) -> usize {
+        self.index.write_pos()
+    }
+
+    /// 原地写入某层当前 Token 的 K/V，`k` / `v` 形状 `[1, H_kv, 1, D]`。
+    ///
+    /// # Errors
+    ///
+    /// 层下标越界、形状或 dtype 不匹配时返回 Candle 错误。
+    pub fn write_layer(&mut self, layer: usize, slot: usize, k: &Tensor, v: &Tensor) -> Result<()> {
+        if layer >= self.k.len() {
+            candle_core::bail!("layer {layer} out of range ({} layers)", self.k.len());
+        }
+        // [1, H, 1, D] -> [1, H, D]
+        let k2 = k.squeeze(0)?.squeeze(1)?;
+        let v2 = v.squeeze(0)?.squeeze(1)?;
+        self.k[layer].slice_set(&k2, 0, slot)?;
+        self.v[layer].slice_set(&v2, 0, slot)?;
+        Ok(())
+    }
+
+    /// 推进写游标并记录绝对位置（与 [`Self::begin_write`] 返回的槽位配套）。
+    ///
+    /// # Errors
+    ///
+    /// `slot` 不等于当前游标时返回 Candle 错误。
+    pub fn finish_write(&mut self, slot: usize, abs_pos: u64) -> Result<()> {
+        let advanced = self.index.advance();
+        if advanced != slot {
+            candle_core::bail!("ring write cursor mismatch: begin={slot}, advanced={advanced}");
+        }
+        self.abs_pos[slot] = abs_pos;
+        Ok(())
+    }
+
+    /// 某层 K 的逻辑窗口（回卷时沿 token 维拼接，`[T, H_kv, D]`）。
+    ///
+    /// 拼接会复制至多 `window` 个 Token 的小张量；注意力层拿到的仍是单段连续张量。
+    ///
+    /// # Errors
+    ///
+    /// 层下标越界时返回 Candle 错误。
+    pub fn k_window_cat(&self, layer: usize) -> Result<Tensor> {
+        Self::window_cat(&self.k, layer, self.segments())
+    }
+
+    /// 某层 V 的逻辑窗口（回卷时沿 token 维拼接，`[T, H_kv, D]`）。
+    ///
+    /// # Errors
+    ///
+    /// 层下标越界时返回 Candle 错误。
+    pub fn v_window_cat(&self, layer: usize) -> Result<Tensor> {
+        Self::window_cat(&self.v, layer, self.segments())
+    }
+
+    fn window_cat(
+        buffers: &[Tensor],
+        layer: usize,
+        segments: (Range<usize>, Range<usize>),
+    ) -> Result<Tensor> {
+        let Some(buffer) = buffers.get(layer) else {
+            candle_core::bail!("layer {layer} out of range ({} layers)", buffers.len());
+        };
+        let (first, second) = segments;
+        if first.is_empty() {
+            return buffer.narrow(0, 0, 0);
+        }
+        let head = buffer.narrow(0, first.start, first.len())?;
+        if second.is_empty() {
+            Ok(head)
+        } else {
+            let tail = buffer.narrow(0, second.start, second.len())?;
+            Tensor::cat(&[&head, &tail], 0)
+        }
+    }
+
     /// 写入一个 Token 在所有层的 KV：原地覆盖最旧槽位，返回物理槽位。
     ///
     /// `ks[l]` / `vs[l]` 形状必须为 `[n_kv_heads, head_dim]`（rank 2），
@@ -273,5 +358,66 @@ mod tests {
     #[test]
     fn zero_window_is_rejected() {
         assert!(RingBufferKVCache::new(1, 1, 2, 0, DType::F32, &Device::Cpu).is_err());
+    }
+
+    #[test]
+    fn layered_write_matches_push_token() -> Result<()> {
+        let mut a = RingBufferKVCache::new(1, 1, 2, 3, DType::F32, &Device::Cpu)?;
+        let mut b = RingBufferKVCache::new(1, 1, 2, 3, DType::F32, &Device::Cpu)?;
+
+        for step in 0..5u32 {
+            let k = micro(step as f32, 1, 2);
+            let v = micro(step as f32, 1, 2);
+
+            let slot_a = a.push_token(
+                std::slice::from_ref(&k),
+                std::slice::from_ref(&v),
+                step as u64,
+            )?;
+
+            let slot_b = b.begin_write();
+            b.write_layer(
+                0,
+                slot_b,
+                &k.reshape((1, 1, 1, 2))?,
+                &v.reshape((1, 1, 1, 2))?,
+            )?;
+            b.finish_write(slot_b, step as u64)?;
+
+            assert_eq!(slot_a, slot_b);
+            assert_eq!(
+                a.k_window_cat(0)?.to_vec3::<f32>()?,
+                b.k_window_cat(0)?.to_vec3::<f32>()?
+            );
+            assert_eq!(a.abs_pos(slot_a), b.abs_pos(slot_b));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn window_cat_returns_logical_order() -> Result<()> {
+        let mut cache = RingBufferKVCache::new(1, 1, 1, 3, DType::F32, &Device::Cpu)?;
+        for step in 0..5u32 {
+            let k = Tensor::from_vec(vec![step as f32], (1, 1), &Device::Cpu)?;
+            let v = Tensor::from_vec(vec![step as f32], (1, 1), &Device::Cpu)?;
+            cache.push_token(&[k], &[v], step as u64)?;
+        }
+        let cat = cache.k_window_cat(0)?.to_vec3::<f32>()?;
+        assert_eq!(cat.len(), 3);
+        assert_eq!(cat[0][0][0], 2.0);
+        assert_eq!(cat[1][0][0], 3.0);
+        assert_eq!(cat[2][0][0], 4.0);
+        Ok(())
+    }
+
+    #[test]
+    fn reset_clears_window() -> Result<()> {
+        let mut cache = RingBufferKVCache::new(1, 1, 2, 4, DType::F32, &Device::Cpu)?;
+        cache.push_token(&[micro(0.0, 1, 2)], &[micro(0.0, 1, 2)], 0)?;
+        assert_eq!(cache.filled(), 1);
+        cache.reset();
+        assert_eq!(cache.filled(), 0);
+        assert_eq!(cache.write_pos(), 0);
+        Ok(())
     }
 }

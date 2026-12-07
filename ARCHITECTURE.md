@@ -166,6 +166,18 @@ loop:
 `CalibrationReport` 聚合逐步 `AcceptPlan`，输出接受率、平均接受长度、每步产出与
 相对顺序生成的加速比，用于 Phase 2 的 Top-K / 深度 / 熵阈值校准。
 
+### 4.5 Candle 模型接入（Phase 2b）
+
+`aoyuon-candle::DraftModel` 实现 `LogitsSource`：
+
+- 已确认 Token 逐 Token 前向，K/V 写入环形缓存（读取窗口先于覆盖写入）；
+- 候选路径的 K/V 写入固定 `max_depth` 的 Scratch KV，每次提案前 reset；
+- Qwen2 前向：逐 Token、绝对位置 RoPE、GQA（KV 头复制到 Q 头数）、无 Mask
+  （窗口内全部可见）。
+
+注意：环形窗口满时，最旧槽位仍参与当前 Token 的注意力（读取先于覆盖），
+因此单次注意力最多可见 `W + 1` 个位置。
+
 ---
 
 ## 5. 回滚与显存碎片
@@ -227,7 +239,8 @@ Aoyuon-Shadow-Decoder/
     │   ├── src/types.rs
     │   └── src/error.rs
     └── aoyuon-candle/             # Candle 张量后端（CI 编译，CPU 微型张量测试）
-        └── src/ring_buffer.rs
+        ├── src/ring_buffer.rs
+        └── src/qwen2.rs           # Qwen2 外部 KV 前向 + DraftModel
 ```
 
 依赖原则：`aoyuon-core` **零依赖**（不引入 thiserror/proc-macro/tensor），保证
@@ -301,7 +314,8 @@ void aoyuon_destroy(void *h);
 
 - **Phase 1（当前）**：core 算法 + candle 环形 KV + CI。✅
 - **Phase 2a（当前）**：`LogitsSource` 树展开 + `CalibrationReport` 标定框架 + 合成模型端到端闭环。✅
-- **Phase 2b**：Qwen2.5-1.5B Candle 前向接入，环形 KV 端到端；用真实 logits 校准
-  Top-K / 深度 / 熵阈值，输出接受率报告。
+- **Phase 2b（当前）**：Qwen2 / Qwen2.5 外部 KV 前向（`DraftModel`）已落地：
+  逐 Token 前向、绝对位置 RoPE、GQA、草稿 Scratch KV。等待 CI 编译验证后，
+  用真实 logits 校准 Top-K / 深度 / 熵阈值并输出接受率报告。
 - **Phase 3**：C ABI 接入 kvmem，把 MTP follower 的单链升级为树验证；8GB 卡上
   对比「单链 MTP vs 多分支树」的接受率与吞吐。

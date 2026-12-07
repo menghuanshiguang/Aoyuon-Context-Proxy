@@ -43,8 +43,8 @@ crates/
 ## 状态
 
 - [x] `aoyuon-core`：44 项测试通过（41 单测 + 3 端到端闭环）
-- [x] `aoyuon-candle`：环形 KV 张量后端（原地覆盖 + 零拷贝分段视图）
+- [x] `aoyuon-candle`：环形 KV + Qwen2 外部 KV 前向（13 项 CPU 微型张量测试，CI 验证）
 - [x] CI：fmt + clippy + test（core 秒级 / candle CPU）
 - [x] `expand_tree` + `CalibrationReport`（Phase 2a）
-- [ ] Qwen2.5-1.5B 端到端（Phase 2b）
+- [ ] Qwen2.5-1.5B 端到端（Phase 2b）：external-KV forward 已实现，等待 CI 编译验证
 - [ ] kvmem C ABI 接入（Phase 3）

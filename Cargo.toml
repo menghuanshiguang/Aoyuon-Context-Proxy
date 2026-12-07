@@ -13,6 +13,7 @@ repository = "https://github.com/<YOUR_NAME>/Aoyuon-Shadow-Decoder"
 aoyuon-core = { path = "crates/aoyuon-core" }
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
+serde_json = "1.0.157"
 
 [profile.release]
 lto = "thin"
