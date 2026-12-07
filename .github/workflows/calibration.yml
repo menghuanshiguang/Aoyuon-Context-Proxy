@@ -7,6 +7,10 @@ on:
         description: "每个配置的步数"
         required: false
         default: "60"
+      window:
+        description: "Draft 环形窗口 W"
+        required: false
+        default: "50"
       configs:
         description: "配置列表，格式 k:d，空格分隔"
         required: false
@@ -18,7 +22,7 @@ on:
         default: false
 
 concurrency:
-  group: calibration-${{ github.ref }}
+  group: calibration-${{ github.ref }}-${{ inputs.window || '50' }}
   cancel-in-progress: false
 
 env:
@@ -70,6 +74,7 @@ jobs:
       - name: Run matrix
         env:
           STEPS: ${{ inputs.steps || '60' }}
+          WINDOW: ${{ inputs.window || '50' }}
           CONFIGS: ${{ inputs.configs || '2:2 2:3 4:2' }}
         run: |
           set -euo pipefail
@@ -77,15 +82,15 @@ jobs:
           for pair in $CONFIGS; do
             k="${pair%%:*}"
             d="${pair##*:}"
-            echo "::group::k=$k depth=$d steps=$STEPS"
+            echo "::group::w=$WINDOW k=$k depth=$d steps=$STEPS"
             ./target/release/examples/calibrate \
               --model-dir models/Qwen2.5-1.5B-Instruct \
               --tokens calibration/tokens/tokens_verify_zh.json \
-              --window 50 --main-window 1024 \
+              --window "$WINDOW" --main-window 1024 \
               --top-k "$k" --depth "$d" --steps "$STEPS" \
               --device cpu --dtype f32 \
-              --out "out/calib_k${k}d${d}.csv" \
-              > "out/calib_k${k}d${d}.json" 2> "out/calib_k${k}d${d}.err"
+              --out "out/calib_w${WINDOW}_k${k}d${d}.csv" \
+              > "out/calib_w${WINDOW}_k${k}d${d}.json" 2> "out/calib_w${WINDOW}_k${k}d${d}.err"
             echo "::endgroup::"
           done
 
@@ -104,11 +109,11 @@ jobs:
               rows.append(d)
           if not rows:
               raise SystemExit("no calibration results")
-          print("| k | depth | steps | acceptance | mean accepted | emitted/step | s/step |")
-          print("|---|---|---|---|---|---|---|")
+          print("| window | k | depth | steps | acceptance | mean accepted | emitted/step | s/step |")
+          print("|---|---|---|---|---|---|---|---|")
           for d in rows:
-              print("| {} | {} | {} | {:.3f} | {:.2f} | {:.2f} | {:.2f} |".format(
-                  d["top_k_override"], d["depth_override"], d["steps"],
+              print("| {} | {} | {} | {} | {:.3f} | {:.2f} | {:.2f} | {:.2f} |".format(
+                  d["window"], d["top_k_override"], d["depth_override"], d["steps"],
                   d["acceptance_rate"], d["mean_accepted_len"],
                   d["mean_emitted_per_step"], d["ms_per_step"] / 1000.0))
           with open("out/summary.json", "w") as f:
