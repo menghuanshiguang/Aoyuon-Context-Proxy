@@ -135,8 +135,8 @@ impl RingBufferKVCache {
             candle_core::bail!("layer {layer} out of range ({} layers)", self.k.len());
         }
         // [1, H, 1, D] -> [1, H, D]
-        let k2 = k.squeeze(0)?.squeeze(1)?;
-        let v2 = v.squeeze(0)?.squeeze(1)?;
+        let k2 = k.squeeze(0)?.squeeze(1)?.unsqueeze(0)?;
+        let v2 = v.squeeze(0)?.squeeze(1)?.unsqueeze(0)?;
         self.k[layer].slice_set(&k2, 0, slot)?;
         self.v[layer].slice_set(&v2, 0, slot)?;
         Ok(())
@@ -295,11 +295,12 @@ mod tests {
         assert_eq!(cache.write_pos(), 2);
         assert_eq!(cache.window(), 4);
 
-        // 逻辑窗口：物理 [2,3,0,1] → 时间步 [4,3,2,5]
+        // 物理槽位写入历史：0←step0,1←step1,2←step2,3←step3,0←step4,1←step5
+        // 逻辑窗口（最旧→最新）= 物理 [2,3,0,1] = 时间步 [2,3,4,5]
         assert_eq!(cache.segments(), (2..4, 0..2));
-        assert_eq!(cache.abs_pos(2), Some(4));
+        assert_eq!(cache.abs_pos(2), Some(2));
         assert_eq!(cache.abs_pos(3), Some(3));
-        assert_eq!(cache.abs_pos(0), Some(2));
+        assert_eq!(cache.abs_pos(0), Some(4));
         assert_eq!(cache.abs_pos(1), Some(5));
 
         let (head, tail) = cache.k_window(0)?;
@@ -308,9 +309,9 @@ mod tests {
         let tail = tail.to_vec3::<f32>()?;
         assert_eq!(head.len(), 2);
         assert_eq!(tail.len(), 2);
-        assert_eq!(head[0][0][0], 4.0 * 100.0);
+        assert_eq!(head[0][0][0], 2.0 * 100.0);
         assert_eq!(head[1][0][0], 3.0 * 100.0);
-        assert_eq!(tail[0][0][0], 2.0 * 100.0);
+        assert_eq!(tail[0][0][0], 4.0 * 100.0);
         assert_eq!(tail[1][0][0], 5.0 * 100.0);
         Ok(())
     }
