@@ -989,7 +989,7 @@ impl DraftModel {
             last = Some(logits);
         }
         self.ring.reset();
-        for (_dst, &src) in indices.iter().enumerate() {
+        for &src in indices.iter() {
             if src >= n {
                 candle_core::bail!("index {src} out of range (prompt len {n})");
             }
