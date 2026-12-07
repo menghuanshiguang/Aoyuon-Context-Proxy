@@ -908,6 +908,108 @@ impl DraftModel {
         self.ingest_at(&prompt[prompt.len() - tail_len..], start)
     }
 
+    /// 全上下文 prefill 后只保留最后 `keep` 个 Token 的 KV。
+    ///
+    /// 与 [`Self::prime`] 的区别：窗口内每个 Token 的 K/V 都是在完整前缀上算出来的，
+    /// 而不是先截断到窗口再前向。这样短窗口的表示不会因为丢失前缀而失真。
+    ///
+    /// # Errors
+    ///
+    /// `prompt` 为空、`keep` 为 0 或前向失败时返回 Candle 错误。
+    pub fn prime_full(&mut self, prompt: &[u32], keep: usize) -> Result<()> {
+        if prompt.is_empty() {
+            candle_core::bail!("prompt must not be empty");
+        }
+        let n = prompt.len();
+        let keep = keep.min(n).max(1);
+        let mut temp = RingBufferKVCache::new(
+            self.cfg.num_hidden_layers,
+            self.cfg.num_key_value_heads,
+            self.cfg.head_dim,
+            n,
+            self.model.dtype,
+            &self.model.device,
+        )?;
+        let mut last = None;
+        for (i, &token) in prompt.iter().enumerate() {
+            let logits = {
+                let Self { model, .. } = self;
+                model.forward_one(token, i as u64, &mut RingKv { ring: &mut temp })?
+            };
+            last = Some(logits);
+        }
+        self.ring.reset();
+        let start = n - keep;
+        for j in 0..keep {
+            let src_slot = start + j;
+            let dst_slot = self.ring.begin_write();
+            for layer in 0..self.cfg.num_hidden_layers {
+                self.ring
+                    .copy_layer_from(layer, dst_slot, &temp, layer, src_slot)?;
+            }
+            let abs = temp.abs_pos(src_slot).unwrap_or(src_slot as u64);
+            self.ring.finish_write(dst_slot, abs)?;
+        }
+        self.last_logits = Some(
+            last.expect("prompt is non-empty")
+                .to_dtype(DType::F32)?
+                .to_vec1()?,
+        );
+        self.next_abs = n as u64;
+        Ok(())
+    }
+
+    /// 全上下文 prefill 后只保留指定下标的 Token KV（用于 head+tail 选点）。
+    ///
+    /// `indices` 必须递增且 < `prompt.len()`；每个保留 Token 的 K/V 都是在完整
+    /// 前缀上算出来的，绝对位置保持原值。
+    ///
+    /// # Errors
+    ///
+    /// `prompt`/`indices` 为空、下标越界或前向失败时返回 Candle 错误。
+    pub fn prime_select(&mut self, prompt: &[u32], indices: &[usize]) -> Result<()> {
+        if prompt.is_empty() || indices.is_empty() {
+            candle_core::bail!("prompt and indices must be non-empty");
+        }
+        let n = prompt.len();
+        let mut temp = RingBufferKVCache::new(
+            self.cfg.num_hidden_layers,
+            self.cfg.num_key_value_heads,
+            self.cfg.head_dim,
+            n,
+            self.model.dtype,
+            &self.model.device,
+        )?;
+        let mut last = None;
+        for (i, &token) in prompt.iter().enumerate() {
+            let logits = {
+                let Self { model, .. } = self;
+                model.forward_one(token, i as u64, &mut RingKv { ring: &mut temp })?
+            };
+            last = Some(logits);
+        }
+        self.ring.reset();
+        for (_dst, &src) in indices.iter().enumerate() {
+            if src >= n {
+                candle_core::bail!("index {src} out of range (prompt len {n})");
+            }
+            let dst_slot = self.ring.begin_write();
+            for layer in 0..self.cfg.num_hidden_layers {
+                self.ring
+                    .copy_layer_from(layer, dst_slot, &temp, layer, src)?;
+            }
+            let abs = temp.abs_pos(src).unwrap_or(src as u64);
+            self.ring.finish_write(dst_slot, abs)?;
+        }
+        self.last_logits = Some(
+            last.expect("prompt is non-empty")
+                .to_dtype(DType::F32)?
+                .to_vec1()?,
+        );
+        self.next_abs = n as u64;
+        Ok(())
+    }
+
     /// 写入主槽位刚确认的 Token（绝对位置接在已写入内容之后）。
     ///
     /// # Errors

@@ -32,6 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let model_dir = args_take(&mut args, "model-dir")?;
     let tokens_path = args_take(&mut args, "tokens")?;
+    let draft_tokens_path = args.get("draft-tokens").cloned();
+    let prime_full = args.contains_key("prime-full");
+    let prime_select = args.get("prime-select").cloned();
     let window: usize = opt_num(&args, "window", 50)?;
     let main_window: usize = opt_num(&args, "main-window", 512)?;
     let steps: usize = opt_num(&args, "steps", 200)?;
@@ -60,9 +63,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if tokens.is_empty() {
         return Err("empty token list".into());
     }
+    let draft_tokens = match &draft_tokens_path {
+        Some(path) => read_tokens(path)?,
+        None => tokens.clone(),
+    };
 
     let load_t0 = Instant::now();
-    let mut drafter = DraftModel::from_safetensors(&model_dir, window, max_depth, dtype, &device)?;
+    let select_indices = match &prime_select {
+        Some(spec) => {
+            let (head, tail) = spec
+                .split_once(':')
+                .ok_or_else(|| format!("--prime-select expects H:T, got `{spec}`"))?;
+            let head: usize = head.parse()?;
+            let tail: usize = tail.parse()?;
+            if head + tail == 0 || head + tail > tokens.len() {
+                return Err(format!("--prime-select {spec}: out of range").into());
+            }
+            let mut idx: Vec<usize> = (0..head).collect();
+            idx.extend((tokens.len() - tail)..tokens.len());
+            Some(idx)
+        }
+        None => None,
+    };
+    let draft_window = if let Some(idx) = &select_indices {
+        idx.len().max(1)
+    } else if draft_tokens_path.is_some() {
+        draft_tokens.len().max(1)
+    } else {
+        window
+    };
+    let mut drafter =
+        DraftModel::from_safetensors(&model_dir, draft_window, max_depth, dtype, &device)?;
     let mut verifier = drafter.fork(main_window, max_depth)?;
     let load_ms = load_t0.elapsed().as_secs_f64() * 1e3;
 
@@ -83,7 +114,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let prime_t0 = Instant::now();
-    drafter.prime(&tokens)?;
+    if let Some(indices) = &select_indices {
+        drafter.prime_select(&tokens, indices)?;
+    } else if prime_full {
+        drafter.prime_full(&tokens, window)?;
+    } else {
+        drafter.prime(&draft_tokens)?;
+    }
     verifier.prime(&tokens)?;
     let prime_ms = prime_t0.elapsed().as_secs_f64() * 1e3;
 
@@ -210,6 +247,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "window": window,
             "main_window": main_window,
             "prompt_tokens": tokens.len(),
+            "draft_tokens": draft_tokens.len(),
             "steps": report.steps,
             "top_k_override": top_k_override,
             "depth_override": depth_override,
@@ -236,7 +274,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 const USAGE: &str = "\
 calibrate --model-dir DIR --tokens FILE [--window 50] [--main-window 512]
-          [--top-k K] [--depth D] [--max-nodes 32] [--steps 200]
+          [--draft-tokens FILE] [--prime-full] [--prime-select H:T] [--top-k K] [--depth D] [--max-nodes 32] [--steps 200]
           [--device cpu|cuda:0] [--dtype f32|f16] [--out calibration.csv]";
 
 fn mode_name(mode: Mode) -> &'static str {

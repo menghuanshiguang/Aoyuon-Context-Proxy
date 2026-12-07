@@ -156,6 +156,28 @@ impl RingBufferKVCache {
         Ok(())
     }
 
+    /// 从另一个环形缓存复制某层的一个槽位到本缓存的 `dst_slot`（原地写入）。
+    ///
+    /// 用于「全上下文 prefill 后只保留最后 W 个 Token 的 KV」。
+    ///
+    /// # Errors
+    ///
+    /// 层/槽位越界或张量形状不匹配时返回 Candle 错误。
+    pub fn copy_layer_from(
+        &mut self,
+        dst_layer: usize,
+        dst_slot: usize,
+        src: &Self,
+        src_layer: usize,
+        src_slot: usize,
+    ) -> Result<()> {
+        let k = src.k[src_layer].narrow(0, src_slot, 1)?;
+        let v = src.v[src_layer].narrow(0, src_slot, 1)?;
+        self.k[dst_layer].slice_set(&k, 0, dst_slot)?;
+        self.v[dst_layer].slice_set(&v, 0, dst_slot)?;
+        Ok(())
+    }
+
     /// 某层 K 的逻辑窗口（回卷时沿 token 维拼接，`[T, H_kv, D]`）。
     ///
     /// 拼接会复制至多 `window` 个 Token 的小张量；注意力层拿到的仍是单段连续张量。
