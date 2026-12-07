@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// 预测核心的错误。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
     /// 环形窗口容量为 0。
     ZeroWindow,
@@ -32,6 +32,9 @@ pub enum CoreError {
         /// 主槽位给出的 argmax 数量。
         got: usize,
     },
+
+    /// 模型侧 logits 源返回错误（字符串透传）。
+    SourceError(String),
 }
 
 impl fmt::Display for CoreError {
@@ -50,6 +53,7 @@ impl fmt::Display for CoreError {
                 f,
                 "main top1 length mismatch: tree has {expected} nodes, got {got}"
             ),
+            CoreError::SourceError(msg) => write!(f, "logits source error: {msg}"),
         }
     }
 }

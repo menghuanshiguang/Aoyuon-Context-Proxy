@@ -156,6 +156,16 @@ loop:
 2. `discarded_nodes = n - accepted_len`，作为 KV 逻辑截断的依据。
 3. 无需概率重归一化（一期贪心 Top-1），验证成本 = 一次主前向 + O(n) 比对。
 
+### 4.4 提案管线与接受率标定
+
+`expand_tree(root_logits, budget, cfg, source)` 按 BFS 展开候选树：`LogitsSource`
+只回答「给定根到节点的 Token 路径，该位置的 logits」，因此树展开逻辑可以用假实现
+完整测试，Candle 后端只需实现该 trait。预算同时受 `DraftBudget` 与 `EngineConfig`
+双重钳制，节点数上限默认 32。
+
+`CalibrationReport` 聚合逐步 `AcceptPlan`，输出接受率、平均接受长度、每步产出与
+相对顺序生成的加速比，用于 Phase 2 的 Top-K / 深度 / 熵阈值校准。
+
 ---
 
 ## 5. 回滚与显存碎片
@@ -209,6 +219,8 @@ Aoyuon-Shadow-Decoder/
     │   ├── src/ring.rs
     │   ├── src/tree_mask.rs
     │   ├── src/candidate_tree.rs
+    │   ├── src/draft.rs            # LogitsSource + 预算受限树展开
+    │   ├── src/calibration.rs      # 接受率标定
     │   ├── src/sampling.rs
     │   ├── src/verify.rs
     │   ├── src/scheduler.rs
@@ -286,7 +298,8 @@ void aoyuon_destroy(void *h);
 ## 11. 路线图
 
 - **Phase 1（当前）**：core 算法 + candle 环形 KV + CI。✅
-- **Phase 2**：Qwen2.5-1.5B Candle 前向接入，环形 KV 端到端；用真实 logits 校准
+- **Phase 2a（当前）**：`LogitsSource` 树展开 + `CalibrationReport` 标定框架。✅
+- **Phase 2b**：Qwen2.5-1.5B Candle 前向接入，环形 KV 端到端；用真实 logits 校准
   Top-K / 深度 / 熵阈值，输出接受率报告。
 - **Phase 3**：C ABI 接入 kvmem，把 MTP follower 的单链升级为树验证；8GB 卡上
   对比「单链 MTP vs 多分支树」的接受率与吞吐。

@@ -9,8 +9,8 @@ pub struct CandidateNode {
     pub token_id: u32,
     /// 父节点下标；`usize::MAX` 表示直接挂在虚拟根下。
     pub parent: usize,
-    /// Draft 给出的该 Token 概率（用于日志与调度，不参与贪心判定）。
-    pub prob: f32,
+    /// Draft 给出的排序分数（当前为 logit；用于日志与调度，不参与贪心判定）。
+    pub score: f32,
 }
 
 /// 候选树。
@@ -48,7 +48,7 @@ impl CandidateTree {
     ///
     /// - 父节点下标不是 `usize::MAX` 且不位于当前节点之前时，返回
     ///   [`CoreError::NotTopological`]。
-    pub fn push(&mut self, token_id: u32, parent: usize, prob: f32) -> Result<usize> {
+    pub fn push(&mut self, token_id: u32, parent: usize, score: f32) -> Result<usize> {
         let idx = self.nodes.len();
         if parent != usize::MAX && parent >= idx {
             return Err(CoreError::NotTopological { node: idx, parent });
@@ -56,7 +56,7 @@ impl CandidateTree {
         self.nodes.push(CandidateNode {
             token_id,
             parent,
-            prob,
+            score,
         });
         Ok(idx)
     }

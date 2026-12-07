@@ -41,8 +41,9 @@ crates/
 
 ## 状态
 
-- [x] `aoyuon-core`：31 项单测通过（指针回卷 / 兄弟隔离 / 贪心接受 / 熵调度）
+- [x] `aoyuon-core`：41 项单测通过（指针回卷 / 兄弟隔离 / 贪心接受 / 树展开 / 标定 / 熵调度）
 - [x] `aoyuon-candle`：环形 KV 张量后端（原地覆盖 + 零拷贝分段视图）
 - [x] CI：fmt + clippy + test（core 秒级 / candle CPU）
-- [ ] Qwen2.5-1.5B 端到端（Phase 2）
+- [x] `expand_tree` + `CalibrationReport`（Phase 2a）
+- [ ] Qwen2.5-1.5B 端到端（Phase 2b）
 - [ ] kvmem C ABI 接入（Phase 3）

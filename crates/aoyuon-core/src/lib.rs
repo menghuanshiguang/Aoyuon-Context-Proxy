@@ -5,7 +5,9 @@
 //! - [`ring`]：环形 KV 的逻辑步 ↔ 物理槽位指针数学；
 //! - [`tree_mask`]：ancestor-closure Tree Attention Mask（非下三角）；
 //! - [`candidate_tree`]：BFS 拓扑序候选树；
+//! - [`draft`]：通过 [`draft::LogitsSource`] 展开预算受限的候选树；
 //! - [`verify`]：贪心树验证与非连续前缀接受；
+//! - [`calibration`]：接受率 / 每步产出的标定统计；
 //! - [`scheduler`]：基于输出熵的分支深度调度；
 //! - [`sampling`]：argmax / Top-K。
 //!
@@ -15,7 +17,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod calibration;
 pub mod candidate_tree;
+pub mod draft;
 pub mod error;
 pub mod ring;
 pub mod sampling;
@@ -24,7 +28,9 @@ pub mod tree_mask;
 pub mod types;
 pub mod verify;
 
+pub use calibration::CalibrationReport;
 pub use candidate_tree::{CandidateNode, CandidateTree};
+pub use draft::{effective_budget, expand_tree, LogitsSource};
 pub use error::{CoreError, Result};
 pub use ring::RingIndex;
 pub use sampling::{argmax, top_k};
