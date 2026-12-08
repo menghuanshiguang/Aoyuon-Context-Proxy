@@ -1,0 +1,70 @@
+import json, threading, unittest, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import proxy
+
+
+class Mock(BaseHTTPRequestHandler):
+    received = []
+    def log_message(self, *a): pass
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n).decode())
+        Mock.received.append(body)
+        out = json.dumps({"ok": True, "messages": body.get("messages", [])}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+class ProxyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.backend = ThreadingHTTPServer(("127.0.0.1", 0), Mock)
+        threading.Thread(target=cls.backend.serve_forever, daemon=True).start()
+        cls.cfg = dict(proxy.DEFAULTS)
+        cls.cfg["backend"] = f"http://127.0.0.1:{cls.backend.server_port}"
+        cls.cfg["metrics"] = "/tmp/proxy_test_metrics.jsonl"
+        cls.cfg["protect_last_turns"] = 1
+        proxy.Handler.cfg = cls.cfg
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}/v1/chat/completions"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown(); cls.backend.shutdown()
+
+    def post(self, payload):
+        req = urllib.request.Request(self.url, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode())
+
+    def test_compresses_old_long_message(self):
+        long = "。".join([f"无关的工程记录第{i}条，包含很多不必要的背景说明" for i in range(80)]) + "。目标事实是 42。"
+        payload = {"model": "m", "messages": [
+            {"role": "system", "content": "你是助手"},
+            {"role": "user", "content": long},
+            {"role": "assistant", "content": "收到"},
+            {"role": "user", "content": "目标事实是什么？"},
+        ]}
+        out = self.post(payload)
+        msgs = out["messages"]
+        self.assertLess(len(msgs[1]["content"]), len(long))
+
+    def test_system_and_recent_untouched(self):
+        long = "。".join([f"背景说明第{i}条" for i in range(100)]) + "。"
+        payload = {"messages": [
+            {"role": "system", "content": long},
+            {"role": "user", "content": long},
+        ]}
+        out = self.post(payload)
+        self.assertEqual(out["messages"][0]["content"], long)
+        self.assertEqual(out["messages"][1]["content"], long)
+
+
+if __name__ == "__main__":
+    unittest.main()

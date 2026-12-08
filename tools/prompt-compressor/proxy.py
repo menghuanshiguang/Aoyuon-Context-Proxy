@@ -1,0 +1,203 @@
+"""OpenAI 兼容的抽取式压缩代理（stdlib，无第三方依赖）。
+
+App -> proxy:8090 -> kvmem/PolyStrata:18200
+只处理 /v1/chat/completions：压缩长上下文，system 与最近 protect_last_turns 轮不动。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from aoyuon_compress import compress
+
+DEFAULTS = {
+    "listen_host": "127.0.0.1",
+    "listen_port": 8090,
+    "backend": "http://127.0.0.1:18200",
+    "budget_ratio": 0.5,
+    "min_chars": 1500,
+    "protect_last_turns": 2,
+    "metrics": "proxy_metrics.jsonl",
+}
+
+
+def load_config(path: str | None) -> dict:
+    cfg = dict(DEFAULTS)
+    if path and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    return cfg
+
+
+def _content(msg: dict) -> str:
+    c = msg.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "".join(p.get("text", "") for p in c if isinstance(p, dict))
+    return ""
+
+
+def _set_content(msg: dict, text: str) -> None:
+    msg["content"] = text
+
+
+def _query_from(text: str, limit: int = 300) -> str:
+    t = text.strip()
+    return t[-limit:] if len(t) > limit else t
+
+
+def compress_messages(messages: list[dict], cfg: dict) -> tuple[list[dict], dict]:
+    """返回 (新消息, 统计)。异常时返回原消息，fallback=True。"""
+    stats = {
+        "orig_chars": 0, "comp_chars": 0, "fallback": 0,
+        "compressed_messages": 0, "total_messages": len(messages),
+    }
+    try:
+        last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        if last_user < 0:
+            return messages, stats
+        query = _query_from(_content(messages[last_user]))
+        if not query:
+            return messages, stats
+
+        keep_from = max(0, last_user - int(cfg["protect_last_turns"]) * 2 + 1)
+        out = []
+        for i, m in enumerate(messages):
+            text = _content(m)
+            stats["orig_chars"] += len(text)
+            role = m.get("role")
+            if role == "system" or i >= keep_from or len(text) < int(cfg["min_chars"]):
+                out.append(m)
+                stats["comp_chars"] += len(text)
+                continue
+            r = compress(query, text, budget_ratio=float(cfg["budget_ratio"]))
+            stats["comp_chars"] += len(r.text)
+            if r.fallback:
+                stats["fallback"] += 1
+                out.append(m)
+            else:
+                m2 = dict(m)
+                _set_content(m2, r.text)
+                out.append(m2)
+                stats["compressed_messages"] += 1
+        return out, stats
+    except Exception:
+        stats["fallback"] += 1
+        stats["comp_chars"] = stats["orig_chars"]
+        return messages, stats
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    cfg: dict = DEFAULTS
+
+    def log_message(self, fmt, *args):  # 静默
+        pass
+
+    def _forward(self, method: str, body: bytes | None):
+        url = self.cfg["backend"].rstrip("/") + self.path
+        req = urllib.request.Request(url, data=body, method=method)
+        for k, v in self.headers.items():
+            if k.lower() in ("host", "content-length", "connection"):
+                continue
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                streaming = ctype.startswith("text/event-stream")
+                if streaming:
+                    self.send_response(resp.status)
+                    for k, v in resp.headers.items():
+                        if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                            continue
+                        self.send_header(k, v)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    while True:
+                        chunk = resp.read(1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                else:
+                    data = resp.read()
+                    self.send_response(resp.status)
+                    for k, v in resp.headers.items():
+                        if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                            continue
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            self.send_response(e.code)
+            self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as e:
+            data = json.dumps({"error": {"message": f"proxy backend error: {e}"}}).encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    def do_GET(self):
+        self._forward("GET", None)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length else b""
+        if self.path.split("?")[0].rstrip("/") != "/v1/chat/completions":
+            self._forward("POST", body)
+            return
+        try:
+            payload = json.loads(body.decode("utf-8"))
+            msgs = payload.get("messages", [])
+            new_msgs, stats = compress_messages(msgs, self.cfg)
+            if stats["compressed_messages"]:
+                payload["messages"] = new_msgs
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._log(stats)
+        except Exception:
+            pass
+        self._forward("POST", body)
+
+    def _log(self, stats: dict):
+        try:
+            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **stats}
+            with open(self.cfg["metrics"], "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.json")
+    ap.add_argument("--listen-host")
+    ap.add_argument("--listen-port", type=int)
+    ap.add_argument("--backend")
+    args = ap.parse_args(argv)
+    cfg = load_config(args.config)
+    if args.listen_host: cfg["listen_host"] = args.listen_host
+    if args.listen_port: cfg["listen_port"] = args.listen_port
+    if args.backend: cfg["backend"] = args.backend
+    Handler.cfg = cfg
+    srv = ThreadingHTTPServer((cfg["listen_host"], cfg["listen_port"]), Handler)
+    print(f"proxy {cfg['listen_host']}:{cfg['listen_port']} -> {cfg['backend']}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

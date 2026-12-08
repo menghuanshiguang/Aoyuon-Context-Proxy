@@ -39,3 +39,25 @@ python3 -m unittest -v test_aoyuon_compress.py
 - `proxy.py`：OpenAI 兼容代理，压缩 messages 后转发，记录 token 节省与回退率
 - 查询改写 / embedding 召回，补零重叠漏检
 - 在真实请求上做 A/B：TTFT、prefill tokens、答案一致性
+
+## OpenAI 兼容代理（kvmem / PolyStrata）
+
+```bash
+cp config.example.json config.json   # backend 默认 http://127.0.0.1:18200
+python proxy.py --config config.json
+# 客户端 base_url 改成 http://127.0.0.1:8090/v1
+```
+
+策略：
+
+- 只处理 `/v1/chat/completions`；
+- `system` 消息不动；最近 `protect_last_turns` 轮不动；
+- 只有长度 ≥ `min_chars` 的旧消息才压缩；
+- 压缩失败/低置信 → 原样转发；
+- 指标写入 `proxy_metrics.jsonl`：原字符、压缩后字符、回退次数、压缩消息数。
+
+测试：
+
+```bash
+python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
+```
