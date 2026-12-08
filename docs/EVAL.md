@@ -3,7 +3,7 @@
 ## 小模型准确率（Actions CPU）
 
 合成中文长文 ~3.2k prompt tokens，10 题（6 正常 + 4 零重叠 needle）。
-`stable` 模式，预算 0.7，尾部保护 1500。
+旧版按 query 选句（`legacy`），预算 0.5；仅用于验证压缩是否伤质量。
 
 | 模型 | full 正确 | extract 正确 | full tokens | extract tokens | 压缩率 | full 耗时 | extract 耗时 |
 |---|---|---|---|---|---|---|---|
