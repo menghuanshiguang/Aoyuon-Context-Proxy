@@ -80,6 +80,7 @@ scripts\start-proxy.bat
 | 7,239 token 首轮 | 9.00s | 7.28s | **-19.1%** |
 | 同一对话第二轮 | cached 7,248 | cached 5,515 | 缓存仍命中 |
 | 真实流量（17 条） | — | 平均字符 -25.7% | 17/17 命中 |
+| 0.5B anchored（10 题） | 9/10 | **10/10** | token -30.0%，耗时 -27.7% |
 
 详见 [docs/EVAL.md](docs/EVAL.md)。
 
