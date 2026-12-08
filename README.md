@@ -71,6 +71,8 @@ scripts/             # tokenizer / HF 参考 Top-K / 对比脚本
 
 - [ARCHITECTURE.md](ARCHITECTURE.md)：环形指针公式、Tree Mask、回滚与碎片防范、kvmem 契约
 - [calibration/RESULTS.md](calibration/RESULTS.md)：真实权重标定数据、修正记录与结论
+- [OPTIMIZATION_PLAN.md](OPTIMIZATION_PLAN.md)：c 优先的优化路线
+- [docs/MTP_TREE_INTEGRATION.md](docs/MTP_TREE_INTEGRATION.md)：kvmem MTP 树接入方案与 C ABI
 
 ## 状态
 
