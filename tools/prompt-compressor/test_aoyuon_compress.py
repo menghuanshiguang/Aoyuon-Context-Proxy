@@ -67,6 +67,16 @@ class FallbackTest(unittest.TestCase):
         r = compress("开头", ctx, budget_ratio=0.01)
         self.assertTrue(r.fallback)
         self.assertEqual(r.fallback_reason, "essential_over_budget")
+        self.assertGreater(r.essential_chars, 0)
+        self.assertEqual(r.kept_chars, r.essential_chars)
+
+    def test_code_block_cost_uses_original_text(self):
+        block = "```python\n" + "x = 1\n" * 400 + "```"
+        ctx = "开头说明。" + block + "。结尾说明。"
+        r = compress("开头说明", ctx, budget_ratio=0.3)
+        self.assertTrue(r.fallback)
+        self.assertEqual(r.fallback_reason, "essential_over_budget")
+        self.assertGreater(r.essential_chars, 1000)
 
     def test_unclosed_code_block(self):
         ctx = "开头。```code without end"
@@ -123,10 +133,19 @@ class CompressTest(unittest.TestCase):
         self.assertTrue(_is_instruction("请用 JSON 输出"))
         self.assertTrue(_is_instruction("必须返回 JSON"))
 
+    def test_json_instruction_without_space(self):
+        self.assertTrue(_is_instruction("输出json格式"))
+        self.assertTrue(_is_instruction("请返回json"))
+
     def test_strong_numeric_boundary(self):
         self.assertTrue(_strong_numeric("耗时 5s"))
         self.assertFalse(_strong_numeric("版本 5something"))
         self.assertTrue(_strong_numeric("金额 100 元"))
+
+    def test_chinese_currency_units(self):
+        self.assertTrue(_strong_numeric("5元人民币"))
+        self.assertTrue(_strong_numeric("100美元左右"))
+        self.assertTrue(_strong_numeric("上限 3 个"))
 
     def test_code_block_preserved(self):
         block = "```python\ndef f(a, b):\n    if a != b:\n        return a. b\n```"

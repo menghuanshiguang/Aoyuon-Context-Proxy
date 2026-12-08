@@ -61,3 +61,11 @@ python proxy.py --config config.json
 ```bash
 python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
 ```
+
+## 已知边界
+
+- **不支持嵌套代码围栏**：`_CODE_BLOCK_RE` 非贪婪，代码块里再写 ``` 会提前闭合；
+- **纯符号句**（`---`、`***`）估算 token 为 0，预算控制会略微失真；
+- `dropped` 是“切分后的句子数”，一个多行代码块算 1 句，与原文行数不对应；
+- `essential_over_budget` 时返回全量上下文，并在 `essential_chars` / `kept_chars` 里记录保护层大小；
+- `min_absolute_score=None` 时按 `0.01*log(n+1)` 自适应，避免短 query 被固定阈值误判。

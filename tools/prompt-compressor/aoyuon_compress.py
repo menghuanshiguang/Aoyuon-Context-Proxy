@@ -19,15 +19,25 @@ _INSTRUCTION_PREFIXES = (
     "请用", "请以", "请按", "请输出", "请返回",
     "必须", "不要", "禁止", "输出", "格式", "返回", "要求", "注意", "只回答",
 )
-_JSON_INSTRUCTION_RE = re.compile(r"(输出|格式|返回|请|必须|不要).{0,12}\bjson\b", re.IGNORECASE)
+_JSON_INSTRUCTION_RE = re.compile(
+    r"(输出|格式|返回|请|必须|不要).{0,12}(?<![a-zA-Z])json(?![a-zA-Z])", re.IGNORECASE
+)
 _STRONG_NUM_RE = re.compile(
-    r"\d+(\.\d+)?\s*%|\d{4}[-/年]|v\d+(\.\d+)*|"
-    r"\d+(\.\d+)?\s*(MiB|GiB|MB|GB|KB|token|t/s|ms|s|次|个|层|块|条|元|美元|人民币)\b",
+    r"\d+(\.\d+)?\s*%"
+    r"|\d{4}[-/年]"
+    r"|v\d+(\.\d+)*"
+    r"|\d+(\.\d+)?\s*(?:MiB|GiB|MB|GB|KB|token|t/s|ms|s)\b"
+    r"|\d+(\.\d+)?\s*(?:次|个|层|块|条|元|美元|人民币)",
     re.IGNORECASE,
 )
 _CODE_FENCE = "```"
 _CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 _CODE_TOKEN_RE = re.compile(r"^\x00CODE(\d+)\x00$")
+
+
+def _restore(s: str, blocks: list[str]) -> str:
+    m = _CODE_TOKEN_RE.match(s.strip())
+    return blocks[int(m.group(1))] if m else s
 
 
 def tokenize(text: str) -> list[str]:
@@ -134,7 +144,13 @@ def _bm25_scores(sentences: list[str], query: str) -> list[float]:
     return scores
 
 
-def _fallback(context: str, reason: str, score: float = 0.0) -> CompressResult:
+def _fallback(
+    context: str,
+    reason: str,
+    score: float = 0.0,
+    essential_chars: int = 0,
+    kept_chars: int = 0,
+) -> CompressResult:
     chars = len(context or "")
     tokens = estimate_tokens(context or "")
     return CompressResult(
@@ -148,8 +164,8 @@ def _fallback(context: str, reason: str, score: float = 0.0) -> CompressResult:
         confidence=score,
         fallback=True,
         fallback_reason=reason,
-        essential_chars=0,
-        kept_chars=0,
+        essential_chars=essential_chars,
+        kept_chars=kept_chars,
     )
 
 
@@ -160,7 +176,7 @@ def compress(
     protect_head: int = 2,
     protect_tail: int = 2,
     min_confidence: float = 0.5,
-    min_absolute_score: float = 0.05,
+    min_absolute_score: float | None = None,
 ) -> CompressResult:
     """压缩上下文；不确定时返回原文（fallback=True）。"""
     if not context or not context.strip():
@@ -181,7 +197,8 @@ def compress(
     max_score = max(scores) if scores else 0.0
     mean_score = sum(scores) / len(scores) if scores else 0.0
     confidence = max_score / (max_score + mean_score + 1e-9)
-    if max_score < min_absolute_score or confidence < min_confidence:
+    abs_floor = 0.01 * math.log(len(sentences) + 1) if min_absolute_score is None else min_absolute_score
+    if max_score < abs_floor or confidence < min_confidence:
         return _fallback(context, "low_confidence", confidence)
 
     essential: set[int] = set(range(min(protect_head, n))) | set(range(max(0, n - protect_tail), n))
@@ -196,18 +213,22 @@ def compress(
     original_tokens = estimate_tokens(context)
     budget = max(int(original_tokens * budget_ratio), 1)
     keep = set(essential)
-    used = sum(estimate_tokens(sentences[i]) for i in keep)
-    essential_chars = sum(len(sentences[i]) for i in keep)
+    used = sum(estimate_tokens(_restore(sentences[i], blocks)) for i in keep)
+    essential_chars = sum(len(_restore(sentences[i], blocks)) for i in keep)
     if used > budget:
-        return _fallback(context, "essential_over_budget", confidence)
+        return _fallback(
+            context, "essential_over_budget", confidence,
+            essential_chars=essential_chars, kept_chars=essential_chars,
+        )
 
     order = sorted(range(n), key=lambda i: scores[i], reverse=True)
     for i in order:
         if i in keep:
             continue
-        if _strong_numeric(sentences[i]) and used + estimate_tokens(sentences[i]) <= budget:
+        cost = estimate_tokens(_restore(sentences[i], blocks))
+        if _strong_numeric(_restore(sentences[i], blocks)) and used + cost <= budget:
             keep.add(i)
-            used += estimate_tokens(sentences[i])
+            used += cost
 
     def adj_score(i: int) -> float:
         prev = scores[i - 1] if i > 0 else 0.0
@@ -217,7 +238,7 @@ def compress(
     for i in sorted(range(n), key=adj_score, reverse=True):
         if i in keep:
             continue
-        cost = estimate_tokens(sentences[i])
+        cost = estimate_tokens(_restore(sentences[i], blocks))
         if used + cost > budget:
             continue
         keep.add(i)
