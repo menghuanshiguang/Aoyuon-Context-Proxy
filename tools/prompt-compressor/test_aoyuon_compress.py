@@ -1,7 +1,8 @@
 import unittest
 
 from aoyuon_compress import (
-    _is_instruction, _strong_numeric, compress, estimate_tokens, expand_query, split_sentences, tokenize,
+    _bm25_scores, _is_instruction, _strong_numeric, compress, estimate_tokens, expand_query,
+    split_sentences, tokenize,
 )
 
 
@@ -171,6 +172,21 @@ class CompressTest(unittest.TestCase):
         self.assertTrue(_strong_numeric("5元人民币"))
         self.assertTrue(_strong_numeric("100美元左右"))
         self.assertTrue(_strong_numeric("上限 3 个"))
+
+    def test_year_regex_narrowed(self):
+        self.assertTrue(_strong_numeric("2023年"))
+        self.assertFalse(_strong_numeric("1234-"))
+        self.assertFalse(_strong_numeric("9999/"))
+
+    def test_code_placeholder_not_in_avgdl(self):
+        plain = _bm25_scores(["a b c", "x y z", "a b c"], "a")
+        with_code = _bm25_scores(["a b c", "\x00CODE0\x00", "a b c"], "a")
+        self.assertAlmostEqual(plain[0], with_code[0], places=6)
+
+    def test_dropped_units_alias(self):
+        ctx = "。".join([f"普通内容{f}" for f in "甲乙丙丁戊己庚辛壬癸"]) + "。"
+        r = compress("普通内容甲", ctx, budget_ratio=0.5)
+        self.assertEqual(r.dropped_units, r.dropped)
 
     def test_code_block_preserved(self):
         block = "```python\ndef f(a, b):\n    if a != b:\n        return a. b\n```"

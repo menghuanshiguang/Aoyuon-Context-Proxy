@@ -24,7 +24,7 @@ _JSON_INSTRUCTION_RE = re.compile(
 )
 _STRONG_NUM_RE = re.compile(
     r"\d+(\.\d+)?\s*%"
-    r"|\d{4}[-/年]"
+    r"|(?:19|20)\d{2}[-/年]"
     r"|v\d+(\.\d+)*"
     r"|\d+(\.\d+)?\s*(?:MiB|GiB|MB|GB|KB|token|t/s|ms|s)\b"
     r"|\d+(\.\d+)?\s*(?:次|个|层|块|条|元|美元|人民币)",
@@ -111,6 +111,11 @@ class CompressResult:
         return self.compressed_tokens / max(self.original_tokens, 1)
 
     @property
+    def dropped_units(self) -> int:
+        """切分单元数（代码块算 1 个单元），与 dropped 同义。"""
+        return self.dropped
+
+    @property
     def essential_ratio(self) -> float:
         return self.essential_chars / max(self.original_chars, 1)
 
@@ -145,11 +150,12 @@ def _strong_numeric(s: str) -> bool:
 
 
 def _bm25_scores(sentences: list[str], query: str) -> list[float]:
-    docs = [tokenize(s) for s in sentences]
+    docs = [tokenize(s) if not _CODE_TOKEN_RE.match(s.strip()) else [] for s in sentences]
     n = len(docs)
     if n == 0:
         return []
-    avgdl = sum(len(d) for d in docs) / n
+    lengths = [len(d) for d in docs if d]
+    avgdl = sum(lengths) / max(len(lengths), 1)
     df: dict[str, int] = {}
     for d in docs:
         for w in set(d):
@@ -228,10 +234,8 @@ def compress(
         return _fallback(context, "low_confidence", confidence)
 
     essential: set[int] = set(range(min(protect_head, n))) | set(range(max(0, n - protect_tail), n))
-    code_idx: set[int] = set()
     for i, s in enumerate(sentences):
         if _CODE_TOKEN_RE.match(s.strip()):
-            code_idx.add(i)
             essential.add(i)
         elif _is_structural(s) or _is_instruction(s):
             essential.add(i)
