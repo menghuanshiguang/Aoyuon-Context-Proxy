@@ -67,6 +67,21 @@ class ProxyTest(unittest.TestCase):
         self.assertLess(len(out[0]["content"]), len(msgs[0]["content"]))
         self.assertIn("42", out[0]["content"])
 
+    def test_dedup_fallback(self):
+        text = "你是助手，任务：找目标事实。\n" + "重复日志行。\n" * 500 + "目标事实是 42。\n问题：目标事实是什么？"
+        msgs = [
+            {"role": "system", "content": "你是助手，任务：找目标事实。"},
+            {"role": "assistant", "content": "继续。"},
+            {"role": "user", "content": text},
+        ]
+        cfg = dict(self.cfg)
+        cfg.update(compress_last_user=True, protect_last_turns=1, current_min_chars=1000,
+                   current_head_chars=100, current_tail_chars=200, dedup_fallback=True)
+        out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
+        self.assertEqual(stats["dedup_applied"], 1)
+        self.assertIn("42", out[-1]["content"])
+        self.assertLess(len(out[-1]["content"]), len(text) * 0.5)
+
     def test_budget_override(self):
         msgs = [
             {"role": "system", "content": "s"},

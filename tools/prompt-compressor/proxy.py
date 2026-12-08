@@ -29,6 +29,7 @@ DEFAULTS = {
     "current_head_chars": 800,
     "current_tail_chars": 1200,
     "current_min_confidence": 0.3,
+    "dedup_fallback": True,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -59,6 +60,20 @@ def _query_from(text: str, limit: int = 300) -> str:
     return t[-limit:] if len(t) > limit else t
 
 
+def dedup_lines(text: str) -> str:
+    """去掉完全重复的非空行（保留首次出现），不改变其余内容。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in text.splitlines():
+        key = line.strip()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        out.append(line)
+    return "\n".join(out)
+
+
 def compress_messages(
     messages: list[dict],
     cfg: dict,
@@ -69,13 +84,21 @@ def compress_messages(
     stats = {
         "orig_chars": 0, "comp_chars": 0, "fallback": 0,
         "compressed_messages": 0, "total_messages": len(messages),
-        "fallback_reason": "", "last_user_compressed": 0, "last_confidence": 0.0,
+        "fallback_reason": "", "last_user_compressed": 0, "last_confidence": 0.0, "dedup_applied": 0,
     }
     try:
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         if last_user < 0:
             return messages, stats
         query = _query_from(_content(messages[last_user]))
+        parts = []
+        if 0 <= last_user - 1 < len(messages) and messages[last_user - 1].get("role") == "assistant":
+            parts.append(_content(messages[last_user - 1])[-300:])
+        sys_msg = next((m for m in messages if m.get("role") == "system"), None)
+        if sys_msg:
+            parts.append(_content(sys_msg)[-300:])
+        parts.append(query)
+        context_query = " ".join(parts)[-1200:]
         budget = float(cfg["budget_ratio"] if budget_ratio is None else budget_ratio)
         expansion = bool(cfg.get("enable_expansion", False) if enable_expansion is None else enable_expansion)
         if not query:
@@ -92,15 +115,24 @@ def compress_messages(
                 stats["comp_chars"] += len(text)
                 continue
             r = compress(
-                query, text,
+                context_query, text,
                 budget_ratio=budget,
                 enable_expansion=expansion,
             )
             stats["comp_chars"] += len(r.text)
             if r.fallback:
-                stats["fallback"] += 1
-                stats["fallback_reason"] = r.fallback_reason
-                out.append(m)
+                dedup = dedup_lines(text) if cfg.get("dedup_fallback", True) else text
+                if len(dedup) < len(text) * 0.85:
+                    m2 = dict(m)
+                    _set_content(m2, dedup)
+                    out.append(m2)
+                    stats["comp_chars"] += len(dedup) - len(text)
+                    stats["compressed_messages"] += 1
+                    stats["dedup_applied"] += 1
+                else:
+                    stats["fallback"] += 1
+                    stats["fallback_reason"] = r.fallback_reason
+                    out.append(m)
             else:
                 m2 = dict(m)
                 _set_content(m2, r.text)
@@ -114,7 +146,7 @@ def compress_messages(
             tail_n = int(cfg.get("current_tail_chars", 1200))
             if len(text) >= int(cfg.get("current_min_chars", 4000)) and len(text) > head_n + tail_n + 200:
                 head, mid, tail = text[:head_n], text[head_n:-tail_n], text[-tail_n:]
-                q = (head[-400:] + " " + tail[-400:]).strip()
+                q = (context_query + " " + head[-400:] + " " + tail[-400:])[-1600:]
                 r = compress(
                     q, mid,
                     budget_ratio=budget,
@@ -122,14 +154,21 @@ def compress_messages(
                     min_confidence=float(cfg.get("current_min_confidence", 0.3)),
                 )
                 stats["last_confidence"] = round(r.confidence, 3)
-                if not r.fallback and len(r.text) < len(mid) * 0.95:
-                    new_text = head + "\n" + r.text + "\n" + tail
+                compressed_mid = r.text
+                if not r.fallback and len(r.text) >= len(mid) * 0.95:
+                    compressed_mid = mid
+                if r.fallback and cfg.get("dedup_fallback", True):
+                    compressed_mid = dedup_lines(mid)
+                if len(compressed_mid) < len(mid) * 0.95:
+                    new_text = head + "\n" + compressed_mid + "\n" + tail
                     m2 = dict(out[last_user])
                     _set_content(m2, new_text)
                     out[last_user] = m2
                     stats["comp_chars"] += len(new_text) - len(text)
                     stats["compressed_messages"] += 1
                     stats["last_user_compressed"] = 1
+                    if r.fallback:
+                        stats["dedup_applied"] = 1
         return out, stats
     except Exception as e:  # noqa: BLE001 - 代理不能因压缩失败而中断请求
         stats["fallback"] += 1
