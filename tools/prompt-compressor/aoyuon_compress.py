@@ -30,6 +30,19 @@ _STRONG_NUM_RE = re.compile(
     r"|\d+(\.\d+)?\s*(?:次|个|层|块|条|元|美元|人民币)",
     re.IGNORECASE,
 )
+_SYNONYMS = {
+    "管": ("负责",),
+    "负责": ("管",),
+    "叫": ("称呼", "代号", "名称"),
+    "名字": ("称呼", "代号", "名称"),
+    "数字": ("次数", "数量", "上限"),
+    "多少": ("次数", "数量", "上限"),
+    "打开": ("启用", "激活"),
+    "启用": ("打开", "激活"),
+    "最初": ("起初", "第一步"),
+    "开头": ("起初", "第一步"),
+}
+
 _CODE_FENCE = "```"
 _CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 _CODE_TOKEN_RE = re.compile(r"^\x00CODE(\d+)\x00$")
@@ -58,6 +71,19 @@ def estimate_tokens(text: str) -> int:
     cjk = sum(len(m) for m in _CJK_RE.findall(text))
     latin_chars = sum(len(m.group()) for m in _LATIN_RE.finditer(text))
     return cjk + max(0, math.ceil(latin_chars / 4))
+
+
+def expand_query(query: str) -> str:
+    """轻量同义扩展：把代词式/口语式提问补成可检索的词。"""
+    extra: list[str] = []
+    seen: set[str] = set()
+    for key, vals in _SYNONYMS.items():
+        if key in query:
+            for v in vals:
+                if v not in query and v not in seen:
+                    seen.add(v)
+                    extra.append(v)
+    return query + (" " + " ".join(extra) if extra else "")
 
 
 def split_sentences(text: str) -> list[str]:
@@ -193,7 +219,7 @@ def compress(
     if n == 0:
         return _fallback(context, "no_sentences")
 
-    scores = _bm25_scores(sentences, query)
+    scores = _bm25_scores(sentences, expand_query(query))
     max_score = max(scores) if scores else 0.0
     mean_score = sum(scores) / len(scores) if scores else 0.0
     confidence = max_score / (max_score + mean_score + 1e-9)

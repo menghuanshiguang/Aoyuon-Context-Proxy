@@ -1,7 +1,7 @@
 import unittest
 
 from aoyuon_compress import (
-    _is_instruction, _strong_numeric, compress, estimate_tokens, split_sentences, tokenize,
+    _is_instruction, _strong_numeric, compress, estimate_tokens, expand_query, split_sentences, tokenize,
 )
 
 
@@ -19,6 +19,18 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(len(split_sentences("甲。乙！丙？")), 3)
 
 
+class QueryExpandTest(unittest.TestCase):
+    def test_expands_pronoun_question(self):
+        self.assertIn("负责", expand_query("谁在管那件事"))
+
+    def test_expands_without_duplicates(self):
+        q = expand_query("你们管它叫什么名字")
+        self.assertEqual(q.count("称呼"), 1)
+
+    def test_no_expansion_for_plain_query(self):
+        self.assertEqual(expand_query("默认 draft 窗口多大"), "默认 draft 窗口多大")
+
+
 class TokenTest(unittest.TestCase):
     def test_chinese_bigram(self):
         toks = tokenize("天气")
@@ -27,6 +39,19 @@ class TokenTest(unittest.TestCase):
 
     def test_english_word(self):
         self.assertIn("hello", tokenize("Hello"))
+
+    def test_needle_retrieval_with_expansion(self):
+        cases = [
+            ("这套系统在团队里的内部称呼是青鹭。", "你们管它叫什么名字？"),
+            ("失败后的重试次数被限制为七次。", "那个数字是多少？"),
+            ("老陈负责该部分。", "谁在管那件事？"),
+            ("第一步激活的模块代号为青禾。", "最初打开的那玩意儿叫啥？"),
+        ]
+        filler = "在推理系统工程中，团队持续评估显存占用和延迟之间的平衡。"
+        doc = "# 记录\n" + "".join(filler + (sent if i < len(cases) else "") for i, (sent, _) in enumerate(cases + [("", "")] * 57))
+        for sent, q in cases:
+            r = compress(q, doc, budget_ratio=0.5)
+            self.assertIn(sent, r.kept, msg=q)
 
     def test_estimate_tokens_chinese_chars(self):
         self.assertEqual(estimate_tokens("中文四个字"), 5)

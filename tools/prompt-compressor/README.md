@@ -69,3 +69,15 @@ python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
 - `dropped` 是“切分后的句子数”，一个多行代码块算 1 句，与原文行数不对应；
 - `essential_over_budget` 时返回全量上下文，并在 `essential_chars` / `kept_chars` 里记录保护层大小；
 - `min_absolute_score=None` 时按 `0.01*log(n+1)` 自适应，避免短 query 被固定阈值误判。
+
+## 查询扩展（轻量）
+
+针对代词式/口语式提问（“谁在管那件事”“你们管它叫什么名字”），在 BM25 前做同义扩展：
+
+- 管 → 负责
+- 叫/名字 → 称呼/代号/名称
+- 数字/多少 → 次数/数量/上限
+- 打开/启用 → 启用/激活
+- 最初/开头 → 起初/第一步
+
+只增不减，不会丢掉原查询词；扩展表是启发式的，真实场景建议再加 embedding 召回。
