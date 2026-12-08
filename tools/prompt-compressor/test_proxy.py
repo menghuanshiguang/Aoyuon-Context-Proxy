@@ -55,6 +55,16 @@ class ProxyTest(unittest.TestCase):
         msgs = out["messages"]
         self.assertLess(len(msgs[1]["content"]), len(long))
 
+    def test_budget_override(self):
+        msgs = [
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": ("背景说明。" * 300) + "目标事实是 42。"},
+            {"role": "assistant", "content": "收到"},
+            {"role": "user", "content": "目标事实是什么？"},
+        ]
+        _out, stats = proxy.compress_messages(msgs, self.cfg, budget_ratio=0.2)
+        self.assertGreater(stats["orig_chars"], stats["comp_chars"])
+
     def test_system_and_recent_untouched(self):
         long = "。".join([f"背景说明第{i}条" for i in range(100)]) + "。"
         payload = {"messages": [

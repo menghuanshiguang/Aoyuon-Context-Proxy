@@ -54,17 +54,25 @@ def _query_from(text: str, limit: int = 300) -> str:
     return t[-limit:] if len(t) > limit else t
 
 
-def compress_messages(messages: list[dict], cfg: dict) -> tuple[list[dict], dict]:
+def compress_messages(
+    messages: list[dict],
+    cfg: dict,
+    budget_ratio: float | None = None,
+    enable_expansion: bool | None = None,
+) -> tuple[list[dict], dict]:
     """返回 (新消息, 统计)。异常时返回原消息，fallback=True。"""
     stats = {
         "orig_chars": 0, "comp_chars": 0, "fallback": 0,
         "compressed_messages": 0, "total_messages": len(messages),
+        "fallback_reason": "",
     }
     try:
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         if last_user < 0:
             return messages, stats
         query = _query_from(_content(messages[last_user]))
+        budget = float(cfg["budget_ratio"] if budget_ratio is None else budget_ratio)
+        expansion = bool(cfg.get("enable_expansion", False) if enable_expansion is None else enable_expansion)
         if not query:
             return messages, stats
 
@@ -80,12 +88,13 @@ def compress_messages(messages: list[dict], cfg: dict) -> tuple[list[dict], dict
                 continue
             r = compress(
                 query, text,
-                budget_ratio=float(cfg["budget_ratio"]),
-                enable_expansion=bool(cfg.get("enable_expansion", False)),
+                budget_ratio=budget,
+                enable_expansion=expansion,
             )
             stats["comp_chars"] += len(r.text)
             if r.fallback:
                 stats["fallback"] += 1
+                stats["fallback_reason"] = r.fallback_reason
                 out.append(m)
             else:
                 m2 = dict(m)
@@ -93,9 +102,10 @@ def compress_messages(messages: list[dict], cfg: dict) -> tuple[list[dict], dict
                 out.append(m2)
                 stats["compressed_messages"] += 1
         return out, stats
-    except Exception:
+    except Exception as e:  # noqa: BLE001 - 代理不能因压缩失败而中断请求
         stats["fallback"] += 1
         stats["comp_chars"] = stats["orig_chars"]
+        stats["fallback_reason"] = f"exception: {type(e).__name__}: {e}"
         return messages, stats
 
 
@@ -169,7 +179,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(body.decode("utf-8"))
             msgs = payload.get("messages", [])
-            new_msgs, stats = compress_messages(msgs, self.cfg)
+            budget = self.headers.get("X-Aoyuon-Budget")
+            expansion = self.headers.get("X-Aoyuon-Expansion")
+            new_msgs, stats = compress_messages(
+                msgs,
+                self.cfg,
+                budget_ratio=float(budget) if budget else None,
+                enable_expansion=(expansion.lower() == "true") if expansion else None,
+            )
             if stats["compressed_messages"]:
                 payload["messages"] = new_msgs
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
