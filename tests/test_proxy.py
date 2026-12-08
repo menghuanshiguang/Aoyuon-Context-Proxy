@@ -82,6 +82,10 @@ class ProxyTest(unittest.TestCase):
             self.assertEqual(msgs[0]["content"], "你是助手")
             self.assertTrue(any("[Compressed conversation section:" in m.get("content", "") for m in msgs))
             self.assertLess(len(msgs), len(payload["messages"]))
+            # same session, no new fold: the applied summary must still be forwarded
+            out2 = self.post(payload)
+            msgs2 = out2["messages"]
+            self.assertTrue(any("[Compressed conversation section:" in m.get("content", "") for m in msgs2))
         finally:
             proxy.Handler.store = old_store
             self.cfg.clear(); self.cfg.update(old)

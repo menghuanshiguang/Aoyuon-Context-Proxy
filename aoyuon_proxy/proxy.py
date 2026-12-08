@@ -414,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
                 session_id=session_id,
                 store=self.store,
             )
-            if stats["compressed_messages"]:
+            if new_msgs != msgs:
                 payload["messages"] = new_msgs
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         except Exception:
