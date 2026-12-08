@@ -14,23 +14,20 @@ concurrency:
 
 jobs:
   cuda-compile:
-    name: PolyStrata · CUDA compile (no GPU)
+    name: PolyStrata · CUDA compile (container, no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
+    container:
+      image: nvidia/cuda:12.8.0-devel-ubuntu24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install CUDA toolkit
-        uses: Jimver/cuda-toolkit@v0.2.19
-        with:
-          cuda: "12.6.0"
-          method: network
-          sub-packages: '["nvcc", "cudart-dev", "cublas-dev", "curand-dev"]'
-
       - name: Install build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git
+          apt-get update
+          apt-get install -y --no-install-recommends git cmake ninja-build g++ python3 ca-certificates
+          nvcc --version
+          cmake --version
 
       - name: Fetch PolyStrata
         run: |
