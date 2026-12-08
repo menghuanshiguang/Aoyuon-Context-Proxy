@@ -100,3 +100,13 @@ python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
 - 若 agent prompt 结构特殊，可先关掉此项对比。
 
 - `current_min_confidence`（默认 0.3）：当前消息压缩的置信度阈值，低于则整条保留。
+
+
+## 强制压缩（先求命中）
+
+`force_compress: true`：BM25/去重都没命中时，对**最大的那条消息**保留头部
+`force_head_chars` + 尾部 `force_tail_chars`，丢掉中间。
+
+- 实测 40k 字符 system prompt：24,043 → 4,539 prompt tokens（-81%），答案仍为 42；
+- 代价：中间的工具定义/上下文会被删，**可能破坏工具调用**；
+- 只建议在“先验证能不能压下来”的阶段开启；质量验证后应改成只压 user 消息或保留更多头部。

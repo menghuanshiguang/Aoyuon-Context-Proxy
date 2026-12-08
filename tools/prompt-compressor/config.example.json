@@ -11,5 +11,9 @@
   "current_min_chars": 4000,
   "current_head_chars": 800,
   "current_tail_chars": 1200,
-  "current_min_confidence": 0.3
+  "current_min_confidence": 0.3,
+  "force_compress": true,
+  "force_min_chars": 8000,
+  "force_head_chars": 6000,
+  "force_tail_chars": 1500
 }

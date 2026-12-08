@@ -67,6 +67,16 @@ class ProxyTest(unittest.TestCase):
         self.assertLess(len(out[0]["content"]), len(msgs[0]["content"]))
         self.assertIn("42", out[0]["content"])
 
+    def test_force_compress_largest(self):
+        sysmsg = "工具定义。" * 5000
+        msgs = [{"role": "system", "content": sysmsg}, {"role": "user", "content": "继续"}]
+        cfg = dict(self.cfg)
+        cfg.update(force_compress=True, force_min_chars=8000,
+                   force_head_chars=4000, force_tail_chars=1000)
+        out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
+        self.assertEqual(stats["forced_applied"], 1)
+        self.assertLess(len(out[0]["content"]), len(sysmsg) * 0.5)
+
     def test_dedup_fallback(self):
         text = "你是助手，任务：找目标事实。\n" + "重复日志行。\n" * 500 + "目标事实是 42。\n问题：目标事实是什么？"
         msgs = [

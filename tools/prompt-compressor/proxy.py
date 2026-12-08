@@ -30,6 +30,10 @@ DEFAULTS = {
     "current_tail_chars": 1200,
     "current_min_confidence": 0.3,
     "dedup_fallback": True,
+    "force_compress": False,
+    "force_min_chars": 8000,
+    "force_head_chars": 4000,
+    "force_tail_chars": 1000,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -85,11 +89,15 @@ def compress_messages(
         "orig_chars": 0, "comp_chars": 0, "fallback": 0,
         "compressed_messages": 0, "total_messages": len(messages),
         "fallback_reason": "", "last_user_compressed": 0, "last_confidence": 0.0, "dedup_applied": 0,
+        "last_user_status": "", "shape": "", "forced_applied": 0,
     }
     try:
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         if last_user < 0:
             return messages, stats
+        stats["shape"] = ",".join(
+            f"{m.get('role')}:{len(_content(m))}" for m in messages
+        )
         query = _query_from(_content(messages[last_user]))
         parts = []
         if 0 <= last_user - 1 < len(messages) and messages[last_user - 1].get("role") == "assistant":
@@ -142,6 +150,8 @@ def compress_messages(
         # 当前 user 消息：头/尾保护，中段抽取压缩（应对 agent 一次性大 prompt）
         if cfg.get("compress_last_user", False) and 0 <= last_user < len(out):
             text = _content(out[last_user])
+            if len(text) < int(cfg.get("current_min_chars", 4000)):
+                stats["last_user_status"] = "skipped_short"
             head_n = int(cfg.get("current_head_chars", 800))
             tail_n = int(cfg.get("current_tail_chars", 1200))
             if len(text) >= int(cfg.get("current_min_chars", 4000)) and len(text) > head_n + tail_n + 200:
@@ -159,6 +169,9 @@ def compress_messages(
                     compressed_mid = mid
                 if r.fallback and cfg.get("dedup_fallback", True):
                     compressed_mid = dedup_lines(mid)
+                stats["last_user_status"] = (
+                    "low_confidence" if r.fallback else "no_reduction"
+                )
                 if len(compressed_mid) < len(mid) * 0.95:
                     new_text = head + "\n" + compressed_mid + "\n" + tail
                     m2 = dict(out[last_user])
@@ -167,8 +180,30 @@ def compress_messages(
                     stats["comp_chars"] += len(new_text) - len(text)
                     stats["compressed_messages"] += 1
                     stats["last_user_compressed"] = 1
+                    stats["last_user_status"] = "dedup" if r.fallback else "compressed"
                     if r.fallback:
                         stats["dedup_applied"] = 1
+
+        # 强制压缩：BM25/去重都没命中时，保留最大消息的头尾、丢掉中间
+        if cfg.get("force_compress", False):
+            sizes = [len(_content(m)) for m in out]
+            idx = max(range(len(out)), key=lambda i: sizes[i]) if sizes else -1
+            if idx >= 0 and sizes[idx] >= int(cfg.get("force_min_chars", 8000)):
+                text = _content(out[idx])
+                head_n = int(cfg.get("force_head_chars", 4000))
+                tail_n = int(cfg.get("force_tail_chars", 1000))
+                if len(text) > head_n + tail_n + 500:
+                    new_text = text[:head_n] + "\n" + text[-tail_n:]
+                    if len(new_text) < len(text) * 0.9:
+                        m2 = dict(out[idx])
+                        _set_content(m2, new_text)
+                        out[idx] = m2
+                        stats["comp_chars"] += len(new_text) - len(text)
+                        stats["compressed_messages"] += 1
+                        stats["forced_applied"] = 1
+                        if idx == last_user:
+                            stats["last_user_compressed"] = 1
+                            stats["last_user_status"] = "forced"
         return out, stats
     except Exception as e:  # noqa: BLE001 - 代理不能因压缩失败而中断请求
         stats["fallback"] += 1
