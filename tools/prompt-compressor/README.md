@@ -1,0 +1,41 @@
+# 抽取式输入压缩（原型）
+
+目标：在不改写原文的前提下缩短输入，降低 prefill；不确定时回退全量上下文。
+
+## 能力
+
+- 句子切分（中英混合）
+- 保护规则：开头/结尾各 2 句、标题、表格、代码块、含数字的句子
+- BM25 选句，预算可调（默认 50%）
+- 低置信回退：最高 BM25 分低于阈值时返回原文
+
+## 用法
+
+```python
+from aoyuon_compress import compress
+r = compress("默认 draft 窗口多大？", long_context, budget_ratio=0.5)
+print(r.text, r.ratio, r.fallback)
+```
+
+## 已测结果（Qwen4-35B-A3B，RTX 4060 8G，合成 5.7k token 文档）
+
+| 指标 | 全量 | 抽取 35% |
+|---|---|---|
+| 答案正确 | 11/11 | 11/11 |
+| prompt tokens | 6768 | 2483 (-63%) |
+| 平均耗时 | 13.9s | 6.5s (-53%) |
+
+零词面重叠 needle 测试：4 个里 3 个被正确选入；漏 1 个（代词式提问）。
+结论：正常提问可靠；零重叠代词/同义提问需要查询改写或向量召回。
+
+## 测试
+
+```bash
+python3 -m unittest -v test_aoyuon_compress.py
+```
+
+## 下一步
+
+- `proxy.py`：OpenAI 兼容代理，压缩 messages 后转发，记录 token 节省与回退率
+- 查询改写 / embedding 召回，补零重叠漏检
+- 在真实请求上做 A/B：TTFT、prefill tokens、答案一致性
