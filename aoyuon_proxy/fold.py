@@ -56,6 +56,8 @@ def resolve_session_id(payload: dict, headers, cfg: dict) -> str:
         value = payload.get(key)
         if isinstance(value, str) and value:
             return value
+    if cfg.get("session_fallback", "single") == "single":
+        return "default"
     seed = []
     for msg in payload.get("messages", []):
         if msg.get("role") == "system":

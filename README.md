@@ -63,10 +63,10 @@ scripts\start-proxy.bat
 |---|---|---|
 | `compression_mode` | `anchored` | `anchored` 区间折叠；`stable` 逐条压缩 |
 | `backend` | `http://127.0.0.1:8081` | 上游 OpenAI 兼容服务 |
-| `fold_trigger_tokens` | `24000` | 超过才折叠 |
-| `keep_recent_tokens` | `8000` | 最近窗口保留 token |
-| `keep_recent_messages` | `4` | 最近窗口至少保留条数 |
-| `fold_min_tokens` | `4000` | 单次折叠的最小块 |
+| `fold_trigger_tokens` | `8000` | 超过才折叠 |
+| `keep_recent_tokens` | `3000` | 最近窗口保留 token |
+| `keep_recent_messages` | `3` | 最近窗口至少保留条数 |
+| `fold_min_tokens` | `1500` | 单次折叠的最小块 |
 | `fold_budget_ratio` | `0.5` | 摘要目标长度比例 |
 | `store_path` | `aoyuon_proxy.sqlite3` | 折叠账本 |
 | `stable_budget_ratio` | `0.7` | `stable` 模式保留比例 |

@@ -37,15 +37,16 @@ DEFAULTS = {
     "force_head_chars": 4000,
     "force_tail_chars": 1000,
     "compression_mode": "anchored",
-    "fold_trigger_tokens": 24000,
-    "keep_recent_tokens": 8000,
-    "keep_recent_messages": 4,
-    "fold_min_tokens": 4000,
+    "fold_trigger_tokens": 8000,
+    "keep_recent_tokens": 3000,
+    "keep_recent_messages": 3,
+    "fold_min_tokens": 1500,
     "fold_budget_ratio": 0.5,
     "fold_truncate_ratio": 0.6,
     "fold_min_confidence": 0.1,
     "store_path": "aoyuon_proxy.sqlite3",
     "session_header": "X-Aoyuon-Session",
+    "session_fallback": "single",
     "stable_budget_ratio": 0.7,
     "stable_min_confidence": 0.2,
     "stable_truncate_ratio": 0.7,
@@ -289,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, _fmt, *args):  # 静默
         pass
 
-    def _forward(self, method: str, body: bytes | None):
+    def _forward(self, method: str, body: bytes | None, capture: bool = False):
+        usage = None
         url = self.cfg["backend"].rstrip("/") + self.path
         req = urllib.request.Request(url, data=body, method=method)
         for k, v in self.headers.items():
@@ -317,6 +319,17 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                 else:
                     data = resp.read()
+                    if capture:
+                        try:
+                            payload = json.loads(data.decode("utf-8"))
+                            u = payload.get("usage") or {}
+                            usage = {
+                                "prompt_tokens": u.get("prompt_tokens"),
+                                "completion_tokens": u.get("completion_tokens"),
+                                "cached_tokens": (u.get("prompt_tokens_details") or {}).get("cached_tokens"),
+                            }
+                        except Exception:
+                            usage = None
                     self.send_response(resp.status)
                     for k, v in resp.headers.items():
                         if k.lower() in ("transfer-encoding", "connection", "content-length"):
@@ -339,6 +352,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        return usage
 
     def _json(self, code: int, payload: dict) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -403,10 +417,13 @@ class Handler(BaseHTTPRequestHandler):
             if stats["compressed_messages"]:
                 payload["messages"] = new_msgs
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self._log(stats)
         except Exception:
-            pass
-        self._forward("POST", body)
+            stats = None
+        usage = self._forward("POST", body, capture=True)
+        if stats is not None and usage:
+            stats.update(usage)
+        if stats is not None:
+            self._log(stats)
 
     def _log(self, stats: dict):
         try:
