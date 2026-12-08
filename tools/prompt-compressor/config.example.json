@@ -6,5 +6,9 @@
   "min_chars": 1500,
   "protect_last_turns": 2,
   "enable_expansion": false,
-  "metrics": "proxy_metrics.jsonl"
+  "metrics": "proxy_metrics.jsonl",
+  "compress_last_user": true,
+  "current_min_chars": 4000,
+  "current_head_chars": 800,
+  "current_tail_chars": 1200
 }

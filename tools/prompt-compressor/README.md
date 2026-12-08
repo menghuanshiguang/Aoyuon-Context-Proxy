@@ -88,3 +88,13 @@ python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
 - `enable_expansion=False`（安全默认）；
 - 开启时仅短疑问句 + 排除词闸门；
 - 1.5B 上开启后 7/10 → 8/10，token 再降约 5 个百分点（见 `docs/COMPRESSION_EVAL.md`）。
+
+
+## 当前消息压缩（agent 大 prompt）
+
+- `compress_last_user: true`：当前 user 消息 ≥ `current_min_chars` 时，
+  保留头部 `current_head_chars`、尾部 `current_tail_chars`，只压缩中间上下文；
+- 实测 8.9k 字符单消息：char -37.9%，prompt tokens 5318 → 3385（-36.3%），
+  耗时 9.37s → 6.03s，答案不变；
+- 尾部保留问题/指令，头部保留系统式说明，降低误删风险；
+- 若 agent prompt 结构特殊，可先关掉此项对比。

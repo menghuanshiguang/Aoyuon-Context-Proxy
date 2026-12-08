@@ -24,6 +24,10 @@ DEFAULTS = {
     "min_chars": 1500,
     "protect_last_turns": 2,
     "enable_expansion": False,
+    "compress_last_user": False,
+    "current_min_chars": 4000,
+    "current_head_chars": 800,
+    "current_tail_chars": 1200,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -64,7 +68,7 @@ def compress_messages(
     stats = {
         "orig_chars": 0, "comp_chars": 0, "fallback": 0,
         "compressed_messages": 0, "total_messages": len(messages),
-        "fallback_reason": "",
+        "fallback_reason": "", "last_user_compressed": 0,
     }
     try:
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
@@ -101,6 +105,27 @@ def compress_messages(
                 _set_content(m2, r.text)
                 out.append(m2)
                 stats["compressed_messages"] += 1
+
+        # 当前 user 消息：头/尾保护，中段抽取压缩（应对 agent 一次性大 prompt）
+        if cfg.get("compress_last_user", False) and 0 <= last_user < len(out):
+            text = _content(out[last_user])
+            head_n = int(cfg.get("current_head_chars", 800))
+            tail_n = int(cfg.get("current_tail_chars", 1200))
+            if len(text) >= int(cfg.get("current_min_chars", 4000)) and len(text) > head_n + tail_n + 200:
+                head, mid, tail = text[:head_n], text[head_n:-tail_n], text[-tail_n:]
+                r = compress(
+                    tail[-300:], mid,
+                    budget_ratio=budget,
+                    enable_expansion=expansion,
+                )
+                if not r.fallback and len(r.text) < len(mid) * 0.95:
+                    new_text = head + "\n" + r.text + "\n" + tail
+                    m2 = dict(out[last_user])
+                    _set_content(m2, new_text)
+                    out[last_user] = m2
+                    stats["comp_chars"] += len(new_text) - len(text)
+                    stats["compressed_messages"] += 1
+                    stats["last_user_compressed"] = 1
         return out, stats
     except Exception as e:  # noqa: BLE001 - 代理不能因压缩失败而中断请求
         stats["fallback"] += 1
