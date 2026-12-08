@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
-from .compress import compress, estimate_tokens, stable_truncate
+from .compress import compress, estimate_tokens, split_sentences, stable_truncate
 from .store import FoldStore
 
 
@@ -107,6 +108,27 @@ def _tail_start(messages: list[dict], start: int, cfg: dict) -> int:
     return tail
 
 
+def _keep_fact_sentences(summary: str, text: str, limit_chars: int = 2000) -> str:
+    """Append numeric/hex fact sentences that extraction may have dropped."""
+    extra: list[str] = []
+    used = 0
+    for sentence in split_sentences(text):
+        s = sentence.strip()
+        if not s or s in summary:
+            continue
+        if not re.search(r"\d|0x[0-9a-fA-F]+", s):
+            continue
+        if len(s) > 300:
+            continue
+        if used + len(s) > limit_chars:
+            break
+        extra.append(s)
+        used += len(s)
+    if not extra:
+        return summary
+    return summary + "\n[保留的关键事实]\n" + "\n".join(extra)
+
+
 def _text_block(messages: list[dict]) -> str:
     parts = []
     for msg in messages:
@@ -184,6 +206,8 @@ def fold_messages(
     else:
         summary = result.text
     summary = summary.strip()
+    if cfg.get("fold_keep_facts", True):
+        summary = _keep_fact_sentences(summary, text, int(cfg.get("fold_max_fact_chars", 2000)))
     if not summary:
         return working, stats
 
