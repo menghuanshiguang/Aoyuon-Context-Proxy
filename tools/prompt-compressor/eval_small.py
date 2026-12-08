@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--max-new-tokens", type=int, default=32)
     ap.add_argument("--out", default="out/compression_eval.json")
     ap.add_argument("--markdown", default="out/compression_eval.md")
+    ap.add_argument("--expansion", action="store_true", help="enable heuristic query expansion")
     args = ap.parse_args()
 
     tok = AutoTokenizer.from_pretrained(args.model)
@@ -57,7 +58,7 @@ def main():
     doc = build_doc()
     results = []
     for sent, q, expect, needle in CASES:
-        ext = compress(q, doc, budget_ratio=args.budget)
+        ext = compress(q, doc, budget_ratio=args.budget, enable_expansion=args.expansion)
         for cond, ctx in (("full", doc), ("extract", ext.text)):
             prompt = f"{ctx}\n\n问题：{q}\n请只回答答案本身，不要解释。"
             msgs = [{"role": "user", "content": prompt}]

@@ -9,6 +9,9 @@ on:
       budget:
         description: "context budget ratio"
         default: "0.5"
+      expansion:
+        description: "enable heuristic query expansion (true/false)"
+        default: "false"
 
 jobs:
   eval:
@@ -40,7 +43,9 @@ jobs:
       - name: Run small-model eval
         working-directory: tools/prompt-compressor
         run: |
-          python eval_small.py --model "${{ inputs.model }}" --budget "${{ inputs.budget }}" \
+          EXTRA=""
+          if [ "${{ inputs.expansion }}" = "true" ]; then EXTRA="--expansion"; fi
+          python eval_small.py --model "${{ inputs.model }}" --budget "${{ inputs.budget }}" $EXTRA \
             --out out/compression_eval.json --markdown out/compression_eval.md
 
       - uses: actions/upload-artifact@v4

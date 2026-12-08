@@ -111,11 +111,6 @@ class CompressResult:
         return self.compressed_tokens / max(self.original_tokens, 1)
 
     @property
-    def dropped_units(self) -> int:
-        """切分单元数（代码块算 1 个单元），与 dropped 同义。"""
-        return self.dropped
-
-    @property
     def essential_ratio(self) -> float:
         return self.essential_chars / max(self.original_chars, 1)
 
@@ -149,18 +144,19 @@ def _strong_numeric(s: str) -> bool:
     return bool(_STRONG_NUM_RE.search(s))
 
 
-def _bm25_scores(sentences: list[str], query: str) -> list[float]:
+def _bm25_scores(sentences: list[str], query: str) -> tuple[list[float], int]:
+    """返回 (每句分数, 有效文档数)。代码块占位符不计入 n/avgdl。"""
     docs = [tokenize(s) if not _CODE_TOKEN_RE.match(s.strip()) else [] for s in sentences]
-    n = len(docs)
-    if n == 0:
-        return []
-    lengths = [len(d) for d in docs if d]
-    avgdl = sum(lengths) / max(len(lengths), 1)
+    valid = [d for d in docs if d]
+    n_eff = len(valid) or 1
+    if not valid:
+        return [0.0 for _ in docs], 0
+    avgdl = sum(len(d) for d in valid) / n_eff
     df: dict[str, int] = {}
-    for d in docs:
+    for d in valid:
         for w in set(d):
             df[w] = df.get(w, 0) + 1
-    idf = {w: math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) for w in df}
+    idf = {w: math.log(1 + (n_eff - df[w] + 0.5) / (df[w] + 0.5)) for w in df}
     q = set(tokenize(query))
     scores = []
     for d in docs:
@@ -173,7 +169,7 @@ def _bm25_scores(sentences: list[str], query: str) -> list[float]:
             if w in q and w in idf:
                 s += idf[w] * c * 2.5 / (c + 1.5 * (0.25 + 0.75 * dl / max(avgdl, 1e-9)))
         scores.append(s)
-    return scores
+    return scores, len(valid)
 
 
 def _fallback(
@@ -209,6 +205,7 @@ def compress(
     protect_tail: int = 2,
     min_confidence: float = 0.5,
     min_absolute_score: float | None = None,
+    enable_expansion: bool = False,
 ) -> CompressResult:
     """压缩上下文；不确定时返回原文（fallback=True）。"""
     if not context or not context.strip():
@@ -225,11 +222,12 @@ def compress(
     if n == 0:
         return _fallback(context, "no_sentences")
 
-    scores = _bm25_scores(sentences, expand_query(query))
+    q = expand_query(query) if enable_expansion else query
+    scores, n_eff = _bm25_scores(sentences, q)
     max_score = max(scores) if scores else 0.0
     mean_score = sum(scores) / len(scores) if scores else 0.0
     confidence = max_score / (max_score + mean_score + 1e-9)
-    abs_floor = 0.01 * math.log(len(sentences) + 1) if min_absolute_score is None else min_absolute_score
+    abs_floor = 0.01 * math.log(n_eff + 1) if min_absolute_score is None else min_absolute_score
     if max_score < abs_floor or confidence < min_confidence:
         return _fallback(context, "low_confidence", confidence)
 

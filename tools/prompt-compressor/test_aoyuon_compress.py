@@ -51,7 +51,7 @@ class TokenTest(unittest.TestCase):
         filler = "在推理系统工程中，团队持续评估显存占用和延迟之间的平衡。"
         doc = "# 记录\n" + "".join(filler + (sent if i < len(cases) else "") for i, (sent, _) in enumerate(cases + [("", "")] * 57))
         for sent, q in cases:
-            r = compress(q, doc, budget_ratio=0.5)
+            r = compress(q, doc, budget_ratio=0.5, enable_expansion=True)
             self.assertIn(sent, r.kept, msg=q)
 
     def test_estimate_tokens_chinese_chars(self):
@@ -179,14 +179,10 @@ class CompressTest(unittest.TestCase):
         self.assertFalse(_strong_numeric("9999/"))
 
     def test_code_placeholder_not_in_avgdl(self):
-        plain = _bm25_scores(["a b c", "x y z", "a b c"], "a")
-        with_code = _bm25_scores(["a b c", "\x00CODE0\x00", "a b c"], "a")
+        plain, n1 = _bm25_scores(["a b c", "x y z", "a b c"], "a")
+        with_code, n2 = _bm25_scores(["a b c", "\x00CODE0\x00", "a b c", "x y z"], "a")
+        self.assertEqual(n1, n2)
         self.assertAlmostEqual(plain[0], with_code[0], places=6)
-
-    def test_dropped_units_alias(self):
-        ctx = "。".join([f"普通内容{f}" for f in "甲乙丙丁戊己庚辛壬癸"]) + "。"
-        r = compress("普通内容甲", ctx, budget_ratio=0.5)
-        self.assertEqual(r.dropped_units, r.dropped)
 
     def test_code_block_preserved(self):
         block = "```python\ndef f(a, b):\n    if a != b:\n        return a. b\n```"
