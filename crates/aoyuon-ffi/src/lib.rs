@@ -133,7 +133,7 @@ mod tests {
         let rc = unsafe { aoyuon_tree_mask(parents.as_ptr(), 3, 2, out.as_mut_ptr()) };
         assert_eq!(rc, 0);
         // 兄弟 1 与 2 互不可见，祖先 0 对 2 可见
-        assert!(out[1 * 5 + 4] < 0.0);
+        assert!(out[9] < 0.0);
         assert!(out[2 * 5 + 3] < 0.0);
         assert_eq!(out[2 * 5 + 2], 0.0);
     }
