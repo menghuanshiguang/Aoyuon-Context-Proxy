@@ -1,6 +1,6 @@
 import unittest
 
-from aoyuon_compress import (
+from aoyuon_proxy.compress import (
     _bm25_scores, _is_instruction, _strong_numeric, compress, estimate_tokens, expand_query,
     split_sentences, tokenize,
 )

@@ -14,7 +14,10 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from aoyuon_compress import compress
+try:
+    from .compress import compress
+except ImportError:  # 允许直接运行本文件
+    from compress import compress
 
 DEFAULTS = {
     "listen_host": "127.0.0.1",

@@ -1,89 +1,68 @@
-# Aoyuon-Shadow-Decoder
+# Aoyuon Context Proxy
 
-双槽位投机解码的 **Draft 侧预测算法**（Rust + Candle），目标是在单卡 8GB 显存上配合
-[kvmem](https://github.com/kvmem/kvmem) 加速 Qwen-35B-A3B 级别的 MoE 推理。
+OpenAI 兼容的**抽取式上下文压缩代理**。接在 kvmem / PolyStrata / llama.cpp 前面，
+压缩长历史消息以降低 prefill，同时保持前缀稳定、可被 KV 缓存复用。
 
-> Main / Draft 共享同一份权重；Main 槽位（全量验证）由 kvmem + llama.cpp 承担，
-> 本仓库负责 Draft 侧环形 KV、树提案、tree mask、接受率标定与调度。
+```
+App -> Aoyuon Context Proxy :8090 -> kvmem / llama.cpp :8081
+```
 
-## 核心能力
+## 特性
 
-- **环形 KV Cache**：固定窗口，新 Token 原地覆盖最旧槽位，O(1)、不 realloc；
-- **整树一次前向**：`forward_tree` 用 ancestor-closure mask 一次性计算整棵候选树，
-  提案与验证都不再逐节点/逐路径重放；
-- **树状分支提案**：复用窗口末尾 Logits 做 Top-K，不追加 `[MASK]`；
-- **贪心树验证**：只接受根→叶前缀，非连续分支即使匹配也不接受；
-- **熵调度**：低熵加宽加深，高熵熔断降级为单 Token；
-- **全上下文 prime**：`prime_full` / `prime_select` 支持全上下文 prefill 后只保留
-  窗口 KV（短窗口实验用）。
-
-## 标定结果（Qwen2.5-1.5B，CPU Actions）
-
-| 场景 | 配置 | 平均接受 | 产出/步 |
-|---|---|---|---|
-| 完整上下文（W=512，296 token） | k=2 d=2 | 2.00 | 3.00 |
-| 完整上下文（W=512，296 token） | **k=2 d=3** | **3.00** | **4.00** |
-| 短窗口（W=50） | k=2 d=2 | 0.68 | 1.68 |
-| 完整上下文（W=2048，1729 token） | k=2 d=3 | 3.00 | 4.00 |
-| 短窗口（W=256） | k=2 d=2 | 0.53 | 1.53 |
-
-**结论**：上下文装得下（W ≥ prompt）时，depth=3 可以 100% 吃满、4 tokens/步；
-短窗口一旦丢掉 prompt 前缀，接受率会崩（即使只缺 8 个 token）。完整数据、口径与
-实验过程见 [calibration/RESULTS.md](calibration/RESULTS.md)。
+- **抽取式**：只删原句，不改写，不生成摘要；
+- **稳定模式**：每条消息独立压缩，同样输入永远同样输出，不破坏前缀缓存；
+- **保护规则**：system（默认不压）、最近一轮、代码块、表格、标题、数字句、尾部关键内容；
+- **低置信回退**：匹配不到就原样转发，不影响请求；
+- **零依赖**：只用 Python 标准库。
 
 ## 快速开始
 
 ```bash
-cargo test -p aoyuon-core     # 零依赖，秒级
-cargo test -p aoyuon-candle   # Candle CPU 微型张量测试
-cargo run -p aoyuon-core --example simulate   # 合成模型标定（无权重）
+cp aoyuon_proxy/config.example.json config.json
+# 编辑 backend 为你的服务地址
+python -m aoyuon_proxy.proxy --config config.json
 ```
 
-真实模型标定（需要 Qwen2.5-1.5B-Instruct 目录）：
+客户端把 base_url 指向 `http://127.0.0.1:8090/v1`，API key 沿用后端即可。
+
+Windows 一键启动：
+
+```bat
+scripts\start-proxy.bat
+```
+
+## 配置
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `backend` | `http://127.0.0.1:8081` | 上游 OpenAI 兼容服务 |
+| `compression_mode` | `stable` | `stable` 为缓存友好模式；`legacy` 为旧的按 query 选句 |
+| `stable_budget_ratio` | `0.7` | 目标保留比例 |
+| `stable_tail_chars` | `1500` | 尾部强制保留字符数 |
+| `compress_system` | `false` | 是否压缩 system；开启可能删掉工具 schema |
+| `compress_last_user` | `false` | 是否压缩当前 user 消息 |
+| `protect_last_turns` | `1` | 最近 N 轮不压 |
+| `min_chars` | `1500` | 小于此长度的消息不处理 |
+| `stable_min_confidence` | `0.2` | 低于此置信度则回退 |
+
+## 实测
+
+| 场景 | 直连 | 代理 | 变化 |
+|---|---|---|---|
+| 7,239 token 首轮 | 9.00s | 7.28s | **-19.1%** |
+| 同一对话第二轮 | cached 7,248 | cached 5,515 | 缓存仍命中 |
+| 真实流量（17 条） | — | 平均字符 -25.7% | 17/17 命中 |
+
+详见 [docs/EVAL.md](docs/EVAL.md)。
+
+## 测试
 
 ```bash
-cargo run --release -p aoyuon-candle --example calibrate -- \
-  --model-dir models/Qwen2.5-1.5B-Instruct \
-  --tokens calibration/tokens/tokens_verify_zh.json \
-  --window 512 --main-window 1024 --top-k 2 --depth 3 --steps 60 \
-  --device cpu --dtype f32 --out out/calib.csv
+python -m unittest discover -s tests -v
 ```
 
-或直接在 GitHub Actions 手动触发 `Calibration` workflow（可调 window/steps/configs，
-artifact 里带 CSV/JSON/汇总表）。
+## 注意
 
-> 本地 iSH 环境提示：若 `target/` 位于 `/var/minis/workspace` 下，cargo 的 dep-info
-> 解析会失败，可设置 `CARGO_TARGET_DIR=/tmp/aoyuon-target` 规避。
-
-## 仓库结构
-
-```
-crates/
-├── aoyuon-core/     # 零依赖：RingIndex / Tree Mask / 候选树 / 贪心验证 / 熵调度
-└── aoyuon-candle/   # Candle 后端：RingBufferKVCache / Qwen2 外部 KV / DraftModel
-    ├── src/qwen2.rs
-    └── examples/{inspect,calibrate}.rs
-calibration/         # 标定报告、prompt、token fixtures
-scripts/             # tokenizer / HF 参考 Top-K / 对比脚本
-```
-
-## 文档
-
-- [ARCHITECTURE.md](ARCHITECTURE.md)：环形指针公式、Tree Mask、回滚与碎片防范、kvmem 契约
-- [calibration/RESULTS.md](calibration/RESULTS.md)：真实权重标定数据、修正记录与结论
-- [OPTIMIZATION_PLAN.md](OPTIMIZATION_PLAN.md)：c 优先的优化路线
-- [docs/MTP_TREE_INTEGRATION.md](docs/MTP_TREE_INTEGRATION.md)：kvmem MTP 树接入方案与 C ABI
-
-## 状态
-
-- [x] `aoyuon-core`：44 项测试（41 单测 + 3 端到端）
-- [x] `aoyuon-candle`：15 项 CPU 微型张量测试（环形 + Qwen2 + tree forward 等价）
-- [x] 真实权重数值对齐：Top-10 与 HF transformers 完全一致
-- [x] 整树一次前向 + GitHub Actions CPU 标定 workflow
-- [ ] kvmem C ABI 接入（Phase 3）
-
-## 关键限制
-
-同权重短窗口 Draft 在长上下文下不可用：Draft 只能 attend 到窗口内 Token，丢失的
-前缀无法取回，接受率会从 100% 跌到 ~20%。长上下文需要 Draft 共享 Main 的完整 KV，
-或改用更便宜的 learned draft（kvmem 的 MTP head / early-exit）。
+- 不会修改 `max_tokens`，输出长度仍由客户端决定；
+- 压缩 tool 输出可能丢失细节，敏感任务建议 `compress_system: false` 并缩小预算；
+- 与 kvmem 的前缀缓存共存时，必须使用 `compression_mode: stable`。

@@ -1,7 +1,7 @@
 import json, threading, unittest, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import proxy
+from aoyuon_proxy import proxy
 
 
 class Mock(BaseHTTPRequestHandler):

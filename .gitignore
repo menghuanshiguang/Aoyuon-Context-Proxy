@@ -1,6 +1,6 @@
-/target
-**/*.rs.bk
-*.safetensors
-*.gguf
-/models
-.DS_Store
+__pycache__/
+*.pyc
+.venv/
+config.json
+proxy_metrics.jsonl
+out/

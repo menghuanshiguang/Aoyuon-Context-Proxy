@@ -1,0 +1,16 @@
+{
+  "listen_host": "127.0.0.1",
+  "listen_port": 8090,
+  "backend": "http://127.0.0.1:8081",
+  "metrics": "proxy_metrics.jsonl",
+  "compression_mode": "stable",
+  "min_chars": 1500,
+  "protect_last_turns": 1,
+  "compress_system": false,
+  "compress_last_user": false,
+  "enable_expansion": false,
+  "stable_budget_ratio": 0.7,
+  "stable_truncate_ratio": 0.7,
+  "stable_tail_chars": 1500,
+  "stable_min_confidence": 0.2
+}
