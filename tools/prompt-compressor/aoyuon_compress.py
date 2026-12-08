@@ -73,8 +73,22 @@ def estimate_tokens(text: str) -> int:
     return cjk + max(0, math.ceil(latin_chars / 4))
 
 
+_QUESTION_RE = re.compile(r"谁|什么|哪|多少|怎么|为什么|吗|呢|叫啥")
+_EXPAND_EXCLUDE_RE = re.compile(
+    r"不管|尽管|管理|管道|保管|多少钱|多少人|多少种|打不开|数字签名|数字化"
+)
+
+
+def should_expand(query: str) -> bool:
+    """只在短疑问句上扩展，避开 不管/管理/多少钱 这类子串误触发。"""
+    q = query.strip()
+    return len(q) <= 30 and bool(_QUESTION_RE.search(q)) and not _EXPAND_EXCLUDE_RE.search(q)
+
+
 def expand_query(query: str) -> str:
     """轻量同义扩展：把代词式/口语式提问补成可检索的词。"""
+    if not should_expand(query):
+        return query
     extra: list[str] = []
     seen: set[str] = set()
     for key, vals in _SYNONYMS.items():

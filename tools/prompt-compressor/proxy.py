@@ -23,6 +23,7 @@ DEFAULTS = {
     "budget_ratio": 0.5,
     "min_chars": 1500,
     "protect_last_turns": 2,
+    "enable_expansion": False,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -77,7 +78,11 @@ def compress_messages(messages: list[dict], cfg: dict) -> tuple[list[dict], dict
                 out.append(m)
                 stats["comp_chars"] += len(text)
                 continue
-            r = compress(query, text, budget_ratio=float(cfg["budget_ratio"]))
+            r = compress(
+                query, text,
+                budget_ratio=float(cfg["budget_ratio"]),
+                enable_expansion=bool(cfg.get("enable_expansion", False)),
+            )
             stats["comp_chars"] += len(r.text)
             if r.fallback:
                 stats["fallback"] += 1

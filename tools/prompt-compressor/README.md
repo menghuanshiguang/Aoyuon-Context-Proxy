@@ -81,3 +81,10 @@ python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
 - 最初/开头 → 起初/第一步
 
 只增不减，不会丢掉原查询词；扩展表是启发式的，真实场景建议再加 embedding 召回。
+
+
+## 评测默认值
+
+- `enable_expansion=False`（安全默认）；
+- 开启时仅短疑问句 + 排除词闸门；
+- 1.5B 上开启后 7/10 → 8/10，token 再降约 5 个百分点（见 `docs/COMPRESSION_EVAL.md`）。

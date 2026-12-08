@@ -31,6 +31,10 @@ class QueryExpandTest(unittest.TestCase):
     def test_no_expansion_for_plain_query(self):
         self.assertEqual(expand_query("默认 draft 窗口多大"), "默认 draft 窗口多大")
 
+    def test_no_expansion_for_ambiguous_substrings(self):
+        for q in ("不管怎样", "管理模块", "多少钱", "任何人都可以"):
+            self.assertEqual(expand_query(q), q)
+
 
 class TokenTest(unittest.TestCase):
     def test_chinese_bigram(self):
