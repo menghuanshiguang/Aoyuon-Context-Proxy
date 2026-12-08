@@ -73,6 +73,9 @@ def main():
                 "q": q, "cond": cond, "needle": needle, "ok": expect in ans,
                 "in_ctx": (sent in ext.kept) if cond == "extract" else True,
                 "prompt_tokens": n_tokens, "wall_s": round(time.time() - t0, 2),
+                "fallback": ext.fallback if cond == "extract" else False,
+                "fallback_reason": ext.fallback_reason if cond == "extract" else "",
+                "protected_ratio": round(ext.protected_chars / max(ext.original_chars, 1), 3) if cond == "extract" else 0.0,
                 "ans": ans[:80],
             })
 
@@ -89,7 +92,8 @@ def main():
         x = [r for r in results if r["cond"] == cond]
         lines.append(f"\n{cond}: ok {sum(r['ok'] for r in x)}/{len(x)}, "
                      f"avg tokens {sum(r['prompt_tokens'] for r in x) / len(x):.0f}, "
-                     f"avg wall {sum(r['wall_s'] for r in x) / len(x):.2f}s")
+                     f"avg wall {sum(r['wall_s'] for r in x) / len(x):.2f}s, "
+                     f"fallback {sum(1 for r in x if r['fallback'])}")
     md = "\n".join(lines)
     Path(args.markdown).write_text(md + "\n", encoding="utf-8")
     print(md)
