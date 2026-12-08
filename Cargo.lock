@@ -52,6 +52,13 @@ name = "aoyuon-core"
 version = "0.1.0"
 
 [[package]]
+name = "aoyuon-ffi"
+version = "0.1.0"
+dependencies = [
+ "aoyuon-core",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

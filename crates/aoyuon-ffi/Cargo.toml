@@ -1,0 +1,14 @@
+[package]
+name = "aoyuon-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "C ABI for embedding Aoyuon tree mask / greedy verification in kvmem or other C++ engines"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+aoyuon-core.workspace = true
