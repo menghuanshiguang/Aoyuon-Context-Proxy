@@ -16,14 +16,18 @@ _TOKEN_RE = re.compile(rf"[{_CJK}]+|[a-zA-Z0-9_.]+")
 _SENT_RE = re.compile(r"(?<=[。！？!?；;])|(?<=[.!?])\s+|\n+")
 
 _INSTRUCTION_PREFIXES = (
-    "请", "必须", "不要", "禁止", "输出", "格式", "返回", "要求", "注意", "只回答",
+    "请用", "请以", "请按", "请输出", "请返回",
+    "必须", "不要", "禁止", "输出", "格式", "返回", "要求", "注意", "只回答",
 )
+_JSON_INSTRUCTION_RE = re.compile(r"(输出|格式|返回|请|必须|不要).{0,12}\bjson\b", re.IGNORECASE)
 _STRONG_NUM_RE = re.compile(
     r"\d+(\.\d+)?\s*%|\d{4}[-/年]|v\d+(\.\d+)*|"
-    r"\d+(\.\d+)?\s*(MiB|GiB|MB|GB|KB|token|t/s|ms|s|次|个|层|块|条)",
+    r"\d+(\.\d+)?\s*(MiB|GiB|MB|GB|KB|token|t/s|ms|s|次|个|层|块|条|元|美元|人民币)\b",
     re.IGNORECASE,
 )
 _CODE_FENCE = "```"
+_CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_CODE_TOKEN_RE = re.compile(r"^\x00CODE(\d+)\x00$")
 
 
 def tokenize(text: str) -> list[str]:
@@ -41,7 +45,7 @@ def tokenize(text: str) -> list[str]:
 
 def estimate_tokens(text: str) -> int:
     """粗略 token 估算：中文 1 字≈1 token，英文按 4 字符≈1 token。"""
-    cjk = len(_CJK_RE.findall(text))
+    cjk = sum(len(m) for m in _CJK_RE.findall(text))
     latin_chars = sum(len(m.group()) for m in _LATIN_RE.finditer(text))
     return cjk + max(0, math.ceil(latin_chars / 4))
 
@@ -63,41 +67,41 @@ class CompressResult:
     confidence: float = 0.0
     fallback: bool = False
     fallback_reason: str = ""
-    protected_chars: int = 0
+    essential_chars: int = 0
+    kept_chars: int = 0
 
     @property
     def ratio(self) -> float:
         return self.compressed_tokens / max(self.original_tokens, 1)
 
+    @property
+    def essential_ratio(self) -> float:
+        return self.essential_chars / max(self.original_chars, 1)
 
-def _code_mask(sentences: list[str]) -> tuple[list[bool], bool]:
-    """标记代码块内句子；支持多行 ``` 围栏，返回是否未闭合。"""
-    mask: list[bool] = []
-    inside = False
-    for s in sentences:
-        t = s.strip()
-        if inside:
-            mask.append(True)
-            if _CODE_FENCE in t:
-                inside = False
-        elif t.startswith(_CODE_FENCE):
-            mask.append(True)
-            rest = t[len(_CODE_FENCE):]
-            if _CODE_FENCE not in rest:
-                inside = True
-        else:
-            mask.append(False)
-    return mask, inside
+
+def _mask_code_blocks(text: str) -> tuple[str, list[str], bool]:
+    """把围栏代码块替换成占位符，返回 (masked, blocks, unclosed)。"""
+    blocks: list[str] = []
+
+    def repl(m: re.Match) -> str:
+        blocks.append(m.group(0))
+        return f"\n\x00CODE{len(blocks) - 1}\x00\n"
+
+    masked = _CODE_BLOCK_RE.sub(repl, text)
+    unclosed = masked.count(_CODE_FENCE) % 2 == 1
+    return masked, blocks, unclosed
 
 
 def _is_structural(s: str) -> bool:
     t = s.strip()
-    return t.startswith("#") or t.startswith("|") or t.startswith(_CODE_FENCE)
+    return t.startswith("#") or t.startswith("|")
 
 
 def _is_instruction(s: str) -> bool:
     t = s.strip()
-    return t.startswith(_INSTRUCTION_PREFIXES) or "JSON" in t or "json" in t
+    if t.startswith(_INSTRUCTION_PREFIXES):
+        return True
+    return len(t) <= 50 and bool(_JSON_INSTRUCTION_RE.search(t))
 
 
 def _strong_numeric(s: str) -> bool:
@@ -144,6 +148,8 @@ def _fallback(context: str, reason: str, score: float = 0.0) -> CompressResult:
         confidence=score,
         fallback=True,
         fallback_reason=reason,
+        essential_chars=0,
+        kept_chars=0,
     )
 
 
@@ -154,6 +160,7 @@ def compress(
     protect_head: int = 2,
     protect_tail: int = 2,
     min_confidence: float = 0.5,
+    min_absolute_score: float = 0.05,
 ) -> CompressResult:
     """压缩上下文；不确定时返回原文（fallback=True）。"""
     if not context or not context.strip():
@@ -161,7 +168,11 @@ def compress(
     if not query or not query.strip():
         return _fallback(context, "empty_query")
 
-    sentences = split_sentences(context)
+    masked, blocks, unclosed = _mask_code_blocks(context)
+    if unclosed:
+        return _fallback(context, "unclosed_code_block")
+
+    sentences = split_sentences(masked)
     n = len(sentences)
     if n == 0:
         return _fallback(context, "no_sentences")
@@ -170,36 +181,34 @@ def compress(
     max_score = max(scores) if scores else 0.0
     mean_score = sum(scores) / len(scores) if scores else 0.0
     confidence = max_score / (max_score + mean_score + 1e-9)
-    if confidence < min_confidence:
+    if max_score < min_absolute_score or confidence < min_confidence:
         return _fallback(context, "low_confidence", confidence)
 
-    code_mask, unclosed = _code_mask(sentences)
-    if unclosed:
-        return _fallback(context, "unclosed_code_block", confidence)
-
     essential: set[int] = set(range(min(protect_head, n))) | set(range(max(0, n - protect_tail), n))
+    code_idx: set[int] = set()
     for i, s in enumerate(sentences):
-        if code_mask[i] or _is_structural(s) or _is_instruction(s):
+        if _CODE_TOKEN_RE.match(s.strip()):
+            code_idx.add(i)
+            essential.add(i)
+        elif _is_structural(s) or _is_instruction(s):
             essential.add(i)
 
     original_tokens = estimate_tokens(context)
     budget = max(int(original_tokens * budget_ratio), 1)
     keep = set(essential)
     used = sum(estimate_tokens(sentences[i]) for i in keep)
-    protected_chars = sum(len(sentences[i]) for i in keep)
+    essential_chars = sum(len(sentences[i]) for i in keep)
     if used > budget:
         return _fallback(context, "essential_over_budget", confidence)
 
     order = sorted(range(n), key=lambda i: scores[i], reverse=True)
-    # 强数字（金额/日期/版本/数量约束）优先，但仍受预算约束
     for i in order:
         if i in keep:
             continue
         if _strong_numeric(sentences[i]) and used + estimate_tokens(sentences[i]) <= budget:
             keep.add(i)
             used += estimate_tokens(sentences[i])
-            protected_chars += len(sentences[i])
-    # 其余按分数；相邻句有小幅加成，缓解跳句造成的连贯性下降
+
     def adj_score(i: int) -> float:
         prev = scores[i - 1] if i > 0 else 0.0
         nxt = scores[i + 1] if i + 1 < n else 0.0
@@ -214,7 +223,10 @@ def compress(
         keep.add(i)
         used += cost
 
-    kept = [sentences[i] for i in sorted(keep)]
+    kept = []
+    for i in sorted(keep):
+        m = _CODE_TOKEN_RE.match(sentences[i].strip())
+        kept.append(blocks[int(m.group(1))] if m else sentences[i])
     out = "\n".join(kept)
     return CompressResult(
         text=out,
@@ -227,5 +239,6 @@ def compress(
         confidence=confidence,
         fallback=False,
         fallback_reason="",
-        protected_chars=protected_chars,
+        essential_chars=essential_chars,
+        kept_chars=len(out),
     )

@@ -1,7 +1,7 @@
 import unittest
 
 from aoyuon_compress import (
-    compress, estimate_tokens, split_sentences, tokenize,
+    _is_instruction, _strong_numeric, compress, estimate_tokens, split_sentences, tokenize,
 )
 
 
@@ -28,9 +28,11 @@ class TokenTest(unittest.TestCase):
     def test_english_word(self):
         self.assertIn("hello", tokenize("Hello"))
 
-    def test_estimate_tokens(self):
-        self.assertGreater(estimate_tokens("中文四个字"), 0)
-        self.assertGreater(estimate_tokens("hello world"), 0)
+    def test_estimate_tokens_chinese_chars(self):
+        self.assertEqual(estimate_tokens("中文四个字"), 5)
+
+    def test_estimate_tokens_english(self):
+        self.assertEqual(estimate_tokens("hello world"), 3)
 
 
 class FallbackTest(unittest.TestCase):
@@ -54,6 +56,11 @@ class FallbackTest(unittest.TestCase):
         self.assertTrue(r.fallback)
         self.assertEqual(r.fallback_reason, "low_confidence")
         self.assertEqual(r.kept, [])
+
+    def test_absolute_score_floor(self):
+        r = compress("目标", "目标事实是 42。其他内容。", min_absolute_score=1e9)
+        self.assertTrue(r.fallback)
+        self.assertEqual(r.fallback_reason, "low_confidence")
 
     def test_essential_over_budget(self):
         ctx = "开头一。开头二。```code block```。结尾一。结尾二。"
@@ -103,17 +110,30 @@ class CompressTest(unittest.TestCase):
         self.assertLess(r.compressed_tokens, r.original_tokens)
         self.assertLess(r.ratio, 0.7)
 
-    def test_protected_chars_reported(self):
+    def test_essential_and_kept_chars(self):
         ctx = "。".join([f"普通内容{f}" for f in "甲乙丙丁戊己庚辛壬癸"]) + "。"
         r = compress("普通内容甲", ctx, budget_ratio=0.5)
-        self.assertGreater(r.protected_chars, 0)
-        self.assertLessEqual(r.protected_chars, r.original_chars)
+        self.assertGreater(r.essential_chars, 0)
+        self.assertEqual(r.kept_chars, len(r.text))
+        self.assertLessEqual(r.essential_chars, r.original_chars)
+
+    def test_instruction_false_positive(self):
+        self.assertFalse(_is_instruction("请问今天天气如何？"))
+        self.assertFalse(_is_instruction("这个 json 文件坏了"))
+        self.assertTrue(_is_instruction("请用 JSON 输出"))
+        self.assertTrue(_is_instruction("必须返回 JSON"))
+
+    def test_strong_numeric_boundary(self):
+        self.assertTrue(_strong_numeric("耗时 5s"))
+        self.assertFalse(_strong_numeric("版本 5something"))
+        self.assertTrue(_strong_numeric("金额 100 元"))
 
     def test_code_block_preserved(self):
-        ctx = "。".join([f"前置说明第{i}段" for i in range(6)]) + "。```def f():\n    return 1```。" + "。".join([f"后置说明第{i}段" for i in range(6)]) + "。"
+        block = "```python\ndef f(a, b):\n    if a != b:\n        return a. b\n```"
+        ctx = "。".join([f"前置说明第{i}段" for i in range(6)]) + "。" + block + "。" + "。".join([f"后置说明第{i}段" for i in range(6)]) + "。"
         r = compress("说明", ctx, budget_ratio=0.8)
         self.assertFalse(r.fallback)
-        self.assertIn("def f()", r.text)
+        self.assertIn(block, r.text)
 
 
 if __name__ == "__main__":

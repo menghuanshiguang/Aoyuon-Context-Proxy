@@ -75,7 +75,7 @@ def main():
                 "prompt_tokens": n_tokens, "wall_s": round(time.time() - t0, 2),
                 "fallback": ext.fallback if cond == "extract" else False,
                 "fallback_reason": ext.fallback_reason if cond == "extract" else "",
-                "protected_ratio": round(ext.protected_chars / max(ext.original_chars, 1), 3) if cond == "extract" else 0.0,
+                "essential_ratio": round(ext.essential_ratio, 3) if cond == "extract" else 0.0,
                 "ans": ans[:80],
             })
 
