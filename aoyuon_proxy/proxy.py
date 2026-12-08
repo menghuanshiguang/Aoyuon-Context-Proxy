@@ -286,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
     cfg: dict = DEFAULTS
     store: FoldStore | None = None
 
-    def log_message(self, fmt, *args):  # 静默
+    def log_message(self, _fmt, *args):  # 静默
         pass
 
     def _forward(self, method: str, body: bytes | None):
