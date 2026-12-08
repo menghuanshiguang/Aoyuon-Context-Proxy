@@ -60,7 +60,8 @@ class ProxyTest(unittest.TestCase):
         msgs = [{"role": "user", "content": filler + "目标事实是 42。" + filler + "目标事实是什么？只回答数字。"}]
         cfg = dict(self.cfg)
         cfg.update(compress_last_user=True, current_min_chars=2000,
-                   current_head_chars=100, current_tail_chars=200)
+                   current_head_chars=100, current_tail_chars=200,
+                   current_min_confidence=0.3)
         out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
         self.assertEqual(stats["last_user_compressed"], 1)
         self.assertLess(len(out[0]["content"]), len(msgs[0]["content"]))

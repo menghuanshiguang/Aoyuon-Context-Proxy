@@ -98,3 +98,5 @@ python3 -m unittest -v test_aoyuon_compress.py test_proxy.py
   耗时 9.37s → 6.03s，答案不变；
 - 尾部保留问题/指令，头部保留系统式说明，降低误删风险；
 - 若 agent prompt 结构特殊，可先关掉此项对比。
+
+- `current_min_confidence`（默认 0.3）：当前消息压缩的置信度阈值，低于则整条保留。

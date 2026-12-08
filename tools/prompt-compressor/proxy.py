@@ -28,6 +28,7 @@ DEFAULTS = {
     "current_min_chars": 4000,
     "current_head_chars": 800,
     "current_tail_chars": 1200,
+    "current_min_confidence": 0.3,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -68,7 +69,7 @@ def compress_messages(
     stats = {
         "orig_chars": 0, "comp_chars": 0, "fallback": 0,
         "compressed_messages": 0, "total_messages": len(messages),
-        "fallback_reason": "", "last_user_compressed": 0,
+        "fallback_reason": "", "last_user_compressed": 0, "last_confidence": 0.0,
     }
     try:
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
@@ -113,11 +114,14 @@ def compress_messages(
             tail_n = int(cfg.get("current_tail_chars", 1200))
             if len(text) >= int(cfg.get("current_min_chars", 4000)) and len(text) > head_n + tail_n + 200:
                 head, mid, tail = text[:head_n], text[head_n:-tail_n], text[-tail_n:]
+                q = (head[-400:] + " " + tail[-400:]).strip()
                 r = compress(
-                    tail[-300:], mid,
+                    q, mid,
                     budget_ratio=budget,
                     enable_expansion=expansion,
+                    min_confidence=float(cfg.get("current_min_confidence", 0.3)),
                 )
+                stats["last_confidence"] = round(r.confidence, 3)
                 if not r.fallback and len(r.text) < len(mid) * 0.95:
                     new_text = head + "\n" + r.text + "\n" + tail
                     m2 = dict(out[last_user])
