@@ -39,6 +39,7 @@ DEFAULTS = {
     "stable_min_confidence": 0.2,
     "stable_truncate_ratio": 0.7,
     "stable_tail_chars": 1500,
+    "compress_system": False,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -105,6 +106,10 @@ def _stable_compress(messages: list[dict], cfg: dict, budget: float | None,
     for m in messages:
         text = _content(m)
         stats["orig_chars"] += len(text)
+        if m.get("role") == "system" and not cfg.get("compress_system", False):
+            out.append(m)
+            stats["comp_chars"] += len(text)
+            continue
         if len(text) < int(cfg["min_chars"]):
             out.append(m)
             stats["comp_chars"] += len(text)
