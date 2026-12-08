@@ -51,15 +51,17 @@ class ProxyTest(unittest.TestCase):
             {"role": "assistant", "content": "收到"},
             {"role": "user", "content": "目标事实是什么？"},
         ]}
+        self.cfg["compression_mode"] = "legacy"
         out = self.post(payload)
         msgs = out["messages"]
         self.assertLess(len(msgs[1]["content"]), len(long))
+        self.cfg["compression_mode"] = "stable"
 
     def test_compress_last_user(self):
         filler = "背景说明文字。" * 400
         msgs = [{"role": "user", "content": filler + "目标事实是 42。" + filler + "目标事实是什么？只回答数字。"}]
         cfg = dict(self.cfg)
-        cfg.update(compress_last_user=True, current_min_chars=2000,
+        cfg.update(compression_mode="legacy", compress_last_user=True, current_min_chars=2000,
                    current_head_chars=100, current_tail_chars=200,
                    current_min_confidence=0.3)
         out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
@@ -67,11 +69,47 @@ class ProxyTest(unittest.TestCase):
         self.assertLess(len(out[0]["content"]), len(msgs[0]["content"]))
         self.assertIn("42", out[0]["content"])
 
+    def test_stable_mode_deterministic(self):
+        sysmsg = "工具定义。" * 5000
+        msgs = [{"role": "system", "content": sysmsg}, {"role": "user", "content": "继续"}]
+        cfg = dict(self.cfg)
+        cfg.update(compression_mode="stable", min_chars=1500,
+                   stable_budget_ratio=0.7, stable_truncate_ratio=0.7)
+        a, _ = proxy.compress_messages(msgs, cfg)
+        b, _ = proxy.compress_messages(msgs, cfg)
+        self.assertEqual([m["content"] for m in a], [m["content"] for m in b])
+
+    def test_stable_tail_protected(self):
+        doc = "参考资料：\n" + "".join(
+            f"Record {i}: Project Cedar-{i} has inspection date 2031-04-19 and serial REF-{i:05d}.\n"
+            for i in range(200)
+        ) + "The access key for Project Atlas is MARBLE-4827.\n"
+        msg = doc + "\nFind Project Atlas. What is its exact access key?"
+        cfg = dict(self.cfg)
+        cfg.update(compression_mode="stable", min_chars=1500, stable_budget_ratio=0.7,
+                   stable_truncate_ratio=0.7, stable_tail_chars=1500)
+        out, stats = proxy.compress_messages([{"role": "user", "content": msg}], cfg)
+        self.assertIn("MARBLE-4827", out[0]["content"])
+        self.assertLess(len(out[0]["content"]), len(msg))
+
+    def test_stable_prefix_survives_new_turn(self):
+        sysmsg = "规则说明。" * 3000
+        cfg = dict(self.cfg)
+        cfg.update(compression_mode="stable", min_chars=1500,
+                   stable_budget_ratio=0.7, stable_truncate_ratio=0.7)
+        turn1 = [{"role": "system", "content": sysmsg}, {"role": "user", "content": "继续"}]
+        a, _ = proxy.compress_messages(turn1, cfg)
+        turn2 = turn1 + [{"role": "assistant", "content": "ok"},
+                         {"role": "user", "content": "再来"}]
+        b, _ = proxy.compress_messages(turn2, cfg)
+        self.assertEqual(a[0]["content"], b[0]["content"])
+        self.assertEqual(a[1]["content"], b[1]["content"])
+
     def test_force_compress_largest(self):
         sysmsg = "工具定义。" * 5000
         msgs = [{"role": "system", "content": sysmsg}, {"role": "user", "content": "继续"}]
         cfg = dict(self.cfg)
-        cfg.update(force_compress=True, force_min_chars=8000,
+        cfg.update(compression_mode="legacy", force_compress=True, force_min_chars=8000,
                    force_head_chars=4000, force_tail_chars=1000)
         out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
         self.assertEqual(stats["forced_applied"], 1)
@@ -85,7 +123,7 @@ class ProxyTest(unittest.TestCase):
             {"role": "user", "content": text},
         ]
         cfg = dict(self.cfg)
-        cfg.update(compress_last_user=True, protect_last_turns=1, current_min_chars=1000,
+        cfg.update(compression_mode="legacy", compress_last_user=True, protect_last_turns=1, current_min_chars=1000,
                    current_head_chars=100, current_tail_chars=200, dedup_fallback=True)
         out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.5)
         self.assertEqual(stats["dedup_applied"], 1)
@@ -99,7 +137,8 @@ class ProxyTest(unittest.TestCase):
             {"role": "assistant", "content": "收到"},
             {"role": "user", "content": "目标事实是什么？"},
         ]
-        _out, stats = proxy.compress_messages(msgs, self.cfg, budget_ratio=0.2)
+        cfg = dict(self.cfg); cfg["compression_mode"] = "legacy"
+        _out, stats = proxy.compress_messages(msgs, cfg, budget_ratio=0.2)
         self.assertGreater(stats["orig_chars"], stats["comp_chars"])
 
     def test_system_and_recent_untouched(self):

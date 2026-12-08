@@ -34,6 +34,11 @@ DEFAULTS = {
     "force_min_chars": 8000,
     "force_head_chars": 4000,
     "force_tail_chars": 1000,
+    "compression_mode": "stable",
+    "stable_budget_ratio": 0.7,
+    "stable_min_confidence": 0.2,
+    "stable_truncate_ratio": 0.7,
+    "stable_tail_chars": 1500,
     "metrics": "proxy_metrics.jsonl",
 }
 
@@ -78,6 +83,57 @@ def dedup_lines(text: str) -> str:
     return "\n".join(out)
 
 
+def stable_truncate(text: str, keep_ratio: float = 0.7, tail_ratio: float = 0.1) -> str:
+    """确定性截断：保留头部 keep_ratio + 尾部 tail_ratio，丢弃中间。"""
+    if len(text) < 100:
+        return text
+    head = max(1, int(len(text) * keep_ratio))
+    tail = max(1, int(len(text) * tail_ratio))
+    if head + tail >= len(text):
+        return text
+    return text[:head] + "\n" + text[-tail:]
+
+
+def _stable_compress(messages: list[dict], cfg: dict, budget: float | None,
+                     expansion: bool | None, stats: dict) -> list[dict]:
+    """逐条消息独立压缩：查询只来自该消息自身，保证同样输入同样输出。"""
+    budget = float(cfg.get("stable_budget_ratio", budget or cfg["budget_ratio"]))
+    min_conf = float(cfg.get("stable_min_confidence", 0.2))
+    ratio = float(cfg.get("stable_truncate_ratio", 0.7))
+    tail_protect = int(cfg.get("stable_tail_chars", 1500))
+    out = []
+    for m in messages:
+        text = _content(m)
+        stats["orig_chars"] += len(text)
+        if len(text) < int(cfg["min_chars"]):
+            out.append(m)
+            stats["comp_chars"] += len(text)
+            continue
+        q = (text[:300] + " " + text[-300:]).strip()
+        r = compress(q, text, budget_ratio=budget,
+                     enable_expansion=bool(expansion) if expansion is not None else False,
+                     min_confidence=min_conf)
+        new = r.text
+        if r.fallback or len(new) >= len(text) * 0.95:
+            new = stable_truncate(text, ratio)
+        if tail_protect > 0:
+            tail = text[-tail_protect:]
+            if tail and tail not in new:
+                new = new + "\n" + tail
+        if len(new) >= len(text) * 0.95:
+            out.append(m)
+            stats["comp_chars"] += len(text)
+            stats["fallback"] += 1
+            stats["fallback_reason"] = r.fallback_reason or "no_reduction"
+        else:
+            m2 = dict(m)
+            _set_content(m2, new)
+            out.append(m2)
+            stats["comp_chars"] += len(new)
+            stats["compressed_messages"] += 1
+    return out
+
+
 def compress_messages(
     messages: list[dict],
     cfg: dict,
@@ -92,6 +148,10 @@ def compress_messages(
         "last_user_status": "", "shape": "", "forced_applied": 0,
     }
     try:
+        if cfg.get("compression_mode") == "stable":
+            out = _stable_compress(messages, cfg, budget_ratio, enable_expansion, stats)
+            stats["last_user_status"] = "stable"
+            return out, stats
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         if last_user < 0:
             return messages, stats
