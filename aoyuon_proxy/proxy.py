@@ -8,16 +8,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
-try:
-    from .compress import compress
-except ImportError:  # 允许直接运行本文件
-    from compress import compress
+from .compress import compress, stable_truncate
+from .fold import fold_messages, resolve_session_id
+from .store import FoldStore
 
 DEFAULTS = {
     "listen_host": "127.0.0.1",
@@ -37,7 +36,16 @@ DEFAULTS = {
     "force_min_chars": 8000,
     "force_head_chars": 4000,
     "force_tail_chars": 1000,
-    "compression_mode": "stable",
+    "compression_mode": "anchored",
+    "fold_trigger_tokens": 24000,
+    "keep_recent_tokens": 8000,
+    "keep_recent_messages": 4,
+    "fold_min_tokens": 4000,
+    "fold_budget_ratio": 0.5,
+    "fold_truncate_ratio": 0.6,
+    "fold_min_confidence": 0.1,
+    "store_path": "aoyuon_proxy.sqlite3",
+    "session_header": "X-Aoyuon-Session",
     "stable_budget_ratio": 0.7,
     "stable_min_confidence": 0.2,
     "stable_truncate_ratio": 0.7,
@@ -85,17 +93,6 @@ def dedup_lines(text: str) -> str:
             seen.add(key)
         out.append(line)
     return "\n".join(out)
-
-
-def stable_truncate(text: str, keep_ratio: float = 0.7, tail_ratio: float = 0.1) -> str:
-    """确定性截断：保留头部 keep_ratio + 尾部 tail_ratio，丢弃中间。"""
-    if len(text) < 100:
-        return text
-    head = max(1, int(len(text) * keep_ratio))
-    tail = max(1, int(len(text) * tail_ratio))
-    if head + tail >= len(text):
-        return text
-    return text[:head] + "\n" + text[-tail:]
 
 
 def _stable_compress(messages: list[dict], cfg: dict, budget: float | None,
@@ -147,6 +144,8 @@ def compress_messages(
     cfg: dict,
     budget_ratio: float | None = None,
     enable_expansion: bool | None = None,
+    session_id: str = "default",
+    store: FoldStore | None = None,
 ) -> tuple[list[dict], dict]:
     """返回 (新消息, 统计)。异常时返回原消息，fallback=True。"""
     stats = {
@@ -156,6 +155,8 @@ def compress_messages(
         "last_user_status": "", "shape": "", "forced_applied": 0,
     }
     try:
+        if cfg.get("compression_mode") == "anchored" and store is not None:
+            return fold_messages(messages, session_id, cfg, store, budget_ratio)
         if cfg.get("compression_mode") == "stable":
             out = _stable_compress(messages, cfg, budget_ratio, enable_expansion, stats)
             stats["last_user_status"] = "stable"
@@ -283,6 +284,7 @@ def compress_messages(
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     cfg: dict = DEFAULTS
+    store: FoldStore | None = None
 
     def log_message(self, fmt, *args):  # 静默
         pass
@@ -338,8 +340,45 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
 
+    def _json(self, code: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/aoyuon/"):
+            return self._admin(parsed)
         self._forward("GET", None)
+
+    def _admin(self, parsed):
+        if self.store is None:
+            return self._json(503, {"error": "store not initialized"})
+        q = parse_qs(parsed.query)
+        session = (q.get("session") or ["default"])[0]
+        if parsed.path == "/aoyuon/status":
+            return self._json(200, self.store.stats(session))
+        if parsed.path == "/aoyuon/folds":
+            folds = self.store.list_folds(session)
+            return self._json(200, {"session": session, "folds": folds})
+        if parsed.path == "/aoyuon/decompress":
+            try:
+                fold_id = int((q.get("fold") or ["0"])[0])
+            except ValueError:
+                return self._json(400, {"error": "fold must be an integer"})
+            fold = self.store.get_fold(session, fold_id)
+            if fold is None:
+                return self._json(404, {"error": "fold not found"})
+            return self._json(200, fold)
+        if parsed.path == "/aoyuon/search":
+            query = (q.get("q") or [""])[0]
+            if not query:
+                return self._json(400, {"error": "q is required"})
+            return self._json(200, {"session": session, "results": self.store.search(session, query)})
+        return self._json(404, {"error": "unknown endpoint"})
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -352,11 +391,14 @@ class Handler(BaseHTTPRequestHandler):
             msgs = payload.get("messages", [])
             budget = self.headers.get("X-Aoyuon-Budget")
             expansion = self.headers.get("X-Aoyuon-Expansion")
+            session_id = resolve_session_id(payload, self.headers, self.cfg)
             new_msgs, stats = compress_messages(
                 msgs,
                 self.cfg,
                 budget_ratio=float(budget) if budget else None,
                 enable_expansion=(expansion.lower() == "true") if expansion else None,
+                session_id=session_id,
+                store=self.store,
             )
             if stats["compressed_messages"]:
                 payload["messages"] = new_msgs
@@ -387,6 +429,7 @@ def main(argv=None):
     if args.listen_port: cfg["listen_port"] = args.listen_port
     if args.backend: cfg["backend"] = args.backend
     Handler.cfg = cfg
+    Handler.store = FoldStore(cfg.get("store_path", "aoyuon_proxy.sqlite3"))
     srv = ThreadingHTTPServer((cfg["listen_host"], cfg["listen_port"]), Handler)
     print(f"proxy {cfg['listen_host']}:{cfg['listen_port']} -> {cfg['backend']}", flush=True)
     srv.serve_forever()

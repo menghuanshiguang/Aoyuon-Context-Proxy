@@ -57,6 +57,36 @@ class ProxyTest(unittest.TestCase):
         self.assertLess(len(msgs[1]["content"]), len(long))
         self.cfg["compression_mode"] = "stable"
 
+    def test_anchored_fold_endpoint(self):
+        import tempfile
+        from aoyuon_proxy.store import FoldStore
+        tmp = tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False)
+        tmp.close()
+        store = FoldStore(tmp.name)
+        old_store = proxy.Handler.store
+        old = dict(self.cfg)
+        self.cfg.update(compression_mode="anchored", fold_trigger_tokens=800,
+                        keep_recent_tokens=300, keep_recent_messages=2,
+                        fold_min_tokens=200, store_path=tmp.name)
+        proxy.Handler.store = store
+        try:
+            history = [{"role": "user", "content": f"第{i}段背景说明文字" * 20} for i in range(8)]
+            payload = {"model": "m", "messages": [
+                {"role": "system", "content": "你是助手"},
+                *history,
+                {"role": "assistant", "content": "收到"},
+                {"role": "user", "content": "目标是什么？"},
+            ]}
+            out = self.post(payload)
+            msgs = out["messages"]
+            self.assertEqual(msgs[0]["content"], "你是助手")
+            self.assertTrue(any("[Compressed conversation section:" in m.get("content", "") for m in msgs))
+            self.assertLess(len(msgs), len(payload["messages"]))
+        finally:
+            proxy.Handler.store = old_store
+            self.cfg.clear(); self.cfg.update(old)
+            store.close()
+
     def test_compress_last_user(self):
         filler = "背景说明文字。" * 400
         msgs = [{"role": "user", "content": filler + "目标事实是 42。" + filler + "目标事实是什么？只回答数字。"}]

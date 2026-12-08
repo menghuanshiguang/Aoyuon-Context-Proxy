@@ -305,3 +305,12 @@ def compress(
         essential_chars=essential_chars,
         kept_chars=len(out),
     )
+
+
+def stable_truncate(text: str, keep_ratio: float = 0.7, tail_ratio: float = 0.1) -> str:
+    """Deterministic head+tail truncation used when extraction cannot reduce a block."""
+    head = max(1, int(len(text) * keep_ratio))
+    tail = max(1, int(len(text) * tail_ratio))
+    if head + tail >= len(text):
+        return text
+    return text[:head] + "\n" + text[-tail:]

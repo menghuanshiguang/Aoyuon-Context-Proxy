@@ -1,19 +1,47 @@
 # Aoyuon Context Proxy
 
-OpenAI 兼容的**抽取式上下文压缩代理**。接在 kvmem / PolyStrata / llama.cpp 前面，
-压缩长历史消息以降低 prefill，同时保持前缀稳定、可被 KV 缓存复用。
+OpenAI 兼容的**上下文压缩代理**。接在 kvmem / PolyStrata / llama.cpp 前面，降低长会话的 prefill，
+同时保持前缀缓存可用。
 
 ```
 App -> Aoyuon Context Proxy :8090 -> kvmem / llama.cpp :8081
 ```
 
-## 特性
+## 两种模式
 
-- **抽取式**：只删原句，不改写，不生成摘要；
-- **稳定模式**：每条消息独立压缩，同样输入永远同样输出，不破坏前缀缓存；
-- **保护规则**：system（默认不压）、最近一轮、代码块、表格、标题、数字句、尾部关键内容；
-- **低置信回退**：匹配不到就原样转发，不影响请求；
-- **零依赖**：只用 Python 标准库。
+| 模式 | 做法 | 适用 |
+|---|---|---|
+| `anchored`（默认） | 把最旧的一段连续消息折成一条摘要消息，head system 与已折叠前缀字节不变 | 长会话、缓存敏感 |
+| `stable` | 逐条消息独立压缩，保留头尾 | 单轮长上下文 |
+
+两种模式都不会修改 `system`（`compress_system: false` 默认）。
+
+## Anchored 模式
+
+```
+[system][m1][m2][m3][m4][m5][m6][m7]
+                    ↑ 折叠边界
+[system][summary(m1..m4)][m5][m6][m7]
+```
+
+四条不变量：
+
+1. 开头的 system 消息字节不变；
+2. 折叠边界单调前移，已折叠区间不再改写；
+3. 同一段原文永远生成同一段摘要（账本存 SQLite）；
+4. 仅在超过 `fold_trigger_tokens` 时折叠，每轮最多折一次。
+
+原文保存在 `aoyuon_proxy.sqlite3`，可通过本地管理接口取回：
+
+```bash
+GET /aoyuon/status?session=<id>
+GET /aoyuon/folds?session=<id>
+GET /aoyuon/decompress?session=<id>&fold=<n>
+GET /aoyuon/search?session=<id>&q=<text>
+```
+
+会话 ID 优先级：`X-Aoyuon-Session` 请求头 → `prompt_cache_key` → `user` 字段 →
+system + 首条消息的 hash。
 
 ## 快速开始
 
@@ -23,9 +51,7 @@ cp aoyuon_proxy/config.example.json config.json
 python -m aoyuon_proxy.proxy --config config.json
 ```
 
-客户端把 base_url 指向 `http://127.0.0.1:8090/v1`，API key 沿用后端即可。
-
-Windows 一键启动：
+Windows：
 
 ```bat
 scripts\start-proxy.bat
@@ -35,15 +61,17 @@ scripts\start-proxy.bat
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
+| `compression_mode` | `anchored` | `anchored` 区间折叠；`stable` 逐条压缩 |
 | `backend` | `http://127.0.0.1:8081` | 上游 OpenAI 兼容服务 |
-| `compression_mode` | `stable` | `stable` 为缓存友好模式；`legacy` 为旧的按 query 选句 |
-| `stable_budget_ratio` | `0.7` | 目标保留比例 |
-| `stable_tail_chars` | `1500` | 尾部强制保留字符数 |
-| `compress_system` | `false` | 是否压缩 system；开启可能删掉工具 schema |
-| `compress_last_user` | `false` | 是否压缩当前 user 消息 |
-| `protect_last_turns` | `1` | 最近 N 轮不压 |
-| `min_chars` | `1500` | 小于此长度的消息不处理 |
-| `stable_min_confidence` | `0.2` | 低于此置信度则回退 |
+| `fold_trigger_tokens` | `24000` | 超过才折叠 |
+| `keep_recent_tokens` | `8000` | 最近窗口保留 token |
+| `keep_recent_messages` | `4` | 最近窗口至少保留条数 |
+| `fold_min_tokens` | `4000` | 单次折叠的最小块 |
+| `fold_budget_ratio` | `0.5` | 摘要目标长度比例 |
+| `store_path` | `aoyuon_proxy.sqlite3` | 折叠账本 |
+| `stable_budget_ratio` | `0.7` | `stable` 模式保留比例 |
+| `stable_tail_chars` | `1500` | `stable` 模式尾部保护 |
+| `compress_system` | `false` | 是否压缩 system（不建议） |
 
 ## 实测
 
@@ -58,11 +86,11 @@ scripts\start-proxy.bat
 ## 测试
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -t . -v
 ```
 
 ## 注意
 
-- 不会修改 `max_tokens`，输出长度仍由客户端决定；
-- 压缩 tool 输出可能丢失细节，敏感任务建议 `compress_system: false` 并缩小预算；
-- 与 kvmem 的前缀缓存共存时，必须使用 `compression_mode: stable`。
+- 不修改 `max_tokens`，输出长度仍由客户端决定；
+- 折叠摘要是有损的，原始消息只保存在本地账本；
+- 与 kvmem 前缀缓存共存时不要让摘要内容每轮变化。
